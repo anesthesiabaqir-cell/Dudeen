@@ -16,6 +16,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -46,16 +48,20 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Language
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Translate
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
+import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -90,6 +96,7 @@ import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -106,6 +113,8 @@ import androidx.compose.ui.window.DialogWindowProvider
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.example.data.AiModelInfo
+import com.example.data.CatalogFallbackReason
+import com.example.data.CatalogUiState
 import com.example.data.ModelProvider
 import com.example.ui.i18n.AppLanguage
 import com.example.ui.i18n.AppStrings
@@ -125,12 +134,17 @@ fun ApiKeyDialog(
     geminiKey: String,
     openRouterKey: String,
     selectedModel: String,
+    defaultModel: String = selectedModel,
+    isDefaultModelUnavailable: Boolean = false,
     availableModels: List<AiModelInfo>,
     selectedTheme: AppThemePackage = AppThemePackage.SCHIEFER,
     isTestingKey: Boolean,
     testKeyResult: Pair<Boolean, String>?,
     isRefreshingModels: Boolean = false,
     refreshModelsStatus: String? = null,
+    catalogUiState: CatalogUiState? = null,
+    showSaveUnsavedKeyHint: Boolean = false,
+    currentClockMillis: Long = System.currentTimeMillis(),
     remainingDailyRequests: Int,
     totalDailyQuota: Int,
     savedHistoryCount: Int = 0,
@@ -142,6 +156,7 @@ fun ApiKeyDialog(
     onGeminiKeyChange: (String) -> Unit,
     onOpenRouterKeyChange: (String) -> Unit,
     onSelectModel: (String) -> Unit,
+    onModelDropdownOpened: () -> Unit = {},
     onRefreshOpenRouterModels: () -> Unit = {},
     onRefreshGeminiModels: () -> Unit = {},
     onSelectTheme: ((AppThemePackage) -> Unit)? = null,
@@ -163,13 +178,16 @@ fun ApiKeyDialog(
     onAppLanguageSelected: ((String) -> Unit)? = null,
     onLanguageChange: ((String) -> Unit)? = null,
     translationLanguage: String = "en",
-    onTranslationLanguageSelected: ((String) -> Unit)? = null
+    onTranslationLanguageSelected: ((String) -> Unit)? = null,
+    voiceSearchLanguage: String = "de",
+    onVoiceSearchLanguageSelected: ((String) -> Unit)? = null
 ) {
     var isKeyVisible by remember { mutableStateOf(false) }
     var providerDropdownExpanded by remember { mutableStateOf(false) }
     var modelDropdownExpanded by remember { mutableStateOf(false) }
     var appLanguageDropdownExpanded by remember { mutableStateOf(false) }
     var translationLanguageDropdownExpanded by remember { mutableStateOf(false) }
+    var voiceLanguageDropdownExpanded by remember { mutableStateOf(false) }
     var modelSearchQuery by remember { mutableStateOf("") }
     var showFreeOnly by remember { mutableStateOf(true) }
 
@@ -433,7 +451,7 @@ fun ApiKeyDialog(
 
                                 // B. Active Model Searchable & Filterable Dropdown
                                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    val activeModelInfo = availableModels.find { it.id == selectedModel }
+                                    val activeModelInfo = availableModels.find { it.id.equals(selectedModel, ignoreCase = true) }
                                     val effectiveId = if (selectedModel.isNotBlank()) {
                                         selectedModel
                                     } else if (availableModels.isNotEmpty()) {
@@ -458,7 +476,10 @@ fun ApiKeyDialog(
                                                 .defaultMinSize(minHeight = 44.dp)
                                                 .clip(RoundedCornerShape(10.dp))
                                                 .background(controlSurface)
-                                                .clickable { modelDropdownExpanded = true }
+                                                .clickable {
+                                                    modelDropdownExpanded = true
+                                                    onModelDropdownOpened()
+                                                }
                                                 .padding(horizontal = 12.dp, vertical = 9.dp)
                                                 .testTag("model_dropdown_button"),
                                             verticalAlignment = Alignment.CenterVertically,
@@ -487,7 +508,7 @@ fun ApiKeyDialog(
                                             )
                                         }
 
-                                        // Searchable & Filterable Model Popup matching Export's menu aesthetic
+                                        // Searchable & Filterable Model Popup with Live Refresh button inside dropdown
                                         DropdownMenu(
                                             expanded = modelDropdownExpanded,
                                             onDismissRequest = {
@@ -500,7 +521,7 @@ fun ApiKeyDialog(
                                             modifier = Modifier
                                                 .widthIn(min = 270.dp, max = 380.dp)
                                                 .fillMaxWidth(0.90f)
-                                                .heightIn(max = 360.dp)
+                                                .heightIn(max = 380.dp)
                                         ) {
                                             Column(
                                                 modifier = Modifier
@@ -508,64 +529,101 @@ fun ApiKeyDialog(
                                                     .padding(horizontal = 10.dp, vertical = 6.dp),
                                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                                             ) {
-                                                // Search Box matching Export input surface
-                                                BasicTextField(
-                                                    value = modelSearchQuery,
-                                                    onValueChange = { modelSearchQuery = it },
-                                                    singleLine = true,
-                                                    textStyle = TextStyle(
-                                                        fontSize = 13.sp,
-                                                        color = primaryText
-                                                    ),
-                                                    cursorBrush = SolidColor(accentColor),
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .testTag("model_search_input"),
-                                                    decorationBox = { innerTextField ->
-                                                        Row(
-                                                            modifier = Modifier
-                                                                .fillMaxWidth()
-                                                                .height(38.dp)
-                                                                .clip(RoundedCornerShape(10.dp))
-                                                                .background(controlSurface)
-                                                                .padding(horizontal = 10.dp),
-                                                            verticalAlignment = Alignment.CenterVertically,
-                                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                                        ) {
-                                                            Icon(
-                                                                imageVector = Icons.Default.Search,
-                                                                contentDescription = null,
-                                                                tint = mutedText,
-                                                                modifier = Modifier.size(16.dp)
-                                                            )
-                                                            Box(
-                                                                modifier = Modifier.weight(1f),
-                                                                contentAlignment = Alignment.CenterStart
+                                                // Search Box + In-Dropdown Refresh Button Row
+                                                Row(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    BasicTextField(
+                                                        value = modelSearchQuery,
+                                                        onValueChange = { modelSearchQuery = it },
+                                                        singleLine = true,
+                                                        textStyle = TextStyle(
+                                                            fontSize = 13.sp,
+                                                            color = primaryText
+                                                        ),
+                                                        cursorBrush = SolidColor(accentColor),
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .testTag("model_search_input"),
+                                                        decorationBox = { innerTextField ->
+                                                            Row(
+                                                                modifier = Modifier
+                                                                    .fillMaxWidth()
+                                                                    .height(38.dp)
+                                                                    .clip(RoundedCornerShape(10.dp))
+                                                                    .background(controlSurface)
+                                                                    .padding(horizontal = 10.dp),
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                                                             ) {
-                                                                if (modelSearchQuery.isEmpty()) {
-                                                                    Text(
-                                                                        text = strings.searchPlaceholder,
-                                                                        fontSize = 12.sp,
-                                                                        color = mutedText,
-                                                                        maxLines = 1,
-                                                                        overflow = TextOverflow.Ellipsis
+                                                                Icon(
+                                                                    imageVector = Icons.Default.Search,
+                                                                    contentDescription = null,
+                                                                    tint = mutedText,
+                                                                    modifier = Modifier.size(16.dp)
+                                                                )
+                                                                Box(
+                                                                    modifier = Modifier.weight(1f),
+                                                                    contentAlignment = Alignment.CenterStart
+                                                                ) {
+                                                                    if (modelSearchQuery.isEmpty()) {
+                                                                        Text(
+                                                                            text = strings.searchPlaceholder,
+                                                                            fontSize = 12.sp,
+                                                                            color = mutedText,
+                                                                            maxLines = 1,
+                                                                            overflow = TextOverflow.Ellipsis
+                                                                        )
+                                                                    }
+                                                                    innerTextField()
+                                                                }
+                                                                if (modelSearchQuery.isNotEmpty()) {
+                                                                    Icon(
+                                                                        imageVector = Icons.Default.Clear,
+                                                                        contentDescription = strings.clearKeyButton,
+                                                                        tint = mutedText,
+                                                                        modifier = Modifier
+                                                                            .size(16.dp)
+                                                                            .clickable { modelSearchQuery = "" }
                                                                     )
                                                                 }
-                                                                innerTextField()
-                                                            }
-                                                            if (modelSearchQuery.isNotEmpty()) {
-                                                                Icon(
-                                                                    imageVector = Icons.Default.Clear,
-                                                                    contentDescription = strings.clearKeyButton,
-                                                                    tint = mutedText,
-                                                                    modifier = Modifier
-                                                                        .size(16.dp)
-                                                                        .clickable { modelSearchQuery = "" }
-                                                                )
                                                             }
                                                         }
+                                                    )
+
+                                                    IconButton(
+                                                        onClick = {
+                                                            if (selectedProvider == ModelProvider.GEMINI) {
+                                                                onRefreshGeminiModels()
+                                                            } else {
+                                                                onRefreshOpenRouterModels()
+                                                            }
+                                                        },
+                                                        enabled = !isRefreshingModels,
+                                                        modifier = Modifier
+                                                            .minimumInteractiveComponentSize()
+                                                            .clip(RoundedCornerShape(10.dp))
+                                                            .background(controlSurface)
+                                                            .testTag("dropdown_refresh_models_button")
+                                                    ) {
+                                                        if (isRefreshingModels) {
+                                                            CircularProgressIndicator(
+                                                                modifier = Modifier.size(18.dp),
+                                                                strokeWidth = 2.dp,
+                                                                color = accentColor
+                                                            )
+                                                        } else {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Refresh,
+                                                                contentDescription = strings.refreshModelsTooltip,
+                                                                tint = accentColor,
+                                                                modifier = Modifier.size(18.dp)
+                                                            )
+                                                        }
                                                     }
-                                                )
+                                                }
 
                                                 val filteredModels = availableModels.filter { model ->
                                                     val matchesSearch = modelSearchQuery.isBlank() ||
@@ -573,7 +631,10 @@ fun ApiKeyDialog(
                                                         model.id.contains(modelSearchQuery, ignoreCase = true)
                                                     val matchesFree = when {
                                                         selectedProvider == ModelProvider.OPENROUTER && showFreeOnly -> model.isFreeTier
-                                                        selectedProvider == ModelProvider.GEMINI && showFreeOnly -> model.id.contains("flash", ignoreCase = true)
+                                                        selectedProvider == ModelProvider.GEMINI && showFreeOnly ->
+                                                            model.isFreeTier ||
+                                                                model.id.contains("flash", ignoreCase = true) ||
+                                                                model.id.contains("lite", ignoreCase = true)
                                                         else -> true
                                                     }
                                                     matchesSearch && matchesFree
@@ -632,6 +693,23 @@ fun ApiKeyDialog(
                                                         maxLines = 1
                                                     )
                                                 }
+
+                                                val dropdownBannerText = when {
+                                                    selectedProvider == ModelProvider.GEMINI && catalogUiState != null ->
+                                                        strings.catalogStatusMessage(catalogUiState, currentClockMillis)
+                                                    !refreshModelsStatus.isNullOrBlank() -> refreshModelsStatus
+                                                    else -> null
+                                                }
+                                                if (!dropdownBannerText.isNullOrBlank()) {
+                                                    CatalogStatusStrip(
+                                                        text = dropdownBannerText,
+                                                        catalogUiState = catalogUiState,
+                                                        accentColor = accentColor,
+                                                        mutedText = mutedText,
+                                                        controlSurface = controlSurface,
+                                                        testTag = "dropdown_catalog_status_banner"
+                                                    )
+                                                }
                                             }
 
                                             HorizontalDivider(color = dividerColor, thickness = 1.dp)
@@ -642,7 +720,10 @@ fun ApiKeyDialog(
                                                     model.id.contains(modelSearchQuery, ignoreCase = true)
                                                 val matchesFree = when {
                                                     selectedProvider == ModelProvider.OPENROUTER && showFreeOnly -> model.isFreeTier
-                                                    selectedProvider == ModelProvider.GEMINI && showFreeOnly -> model.id.contains("flash", ignoreCase = true)
+                                                    selectedProvider == ModelProvider.GEMINI && showFreeOnly ->
+                                                        model.isFreeTier ||
+                                                            model.id.contains("flash", ignoreCase = true) ||
+                                                            model.id.contains("lite", ignoreCase = true)
                                                     else -> true
                                                 }
                                                 matchesSearch && matchesFree
@@ -652,10 +733,12 @@ fun ApiKeyDialog(
                                                 DropdownMenuItem(
                                                     text = {
                                                         Text(
-                                                            text = if (selectedProvider == ModelProvider.GEMINI)
-                                                                strings.loadingModelsStatus
-                                                            else
-                                                                strings.noModelsFound,
+                                                            text = when {
+                                                                isRefreshingModels -> strings.loadingModelsStatus
+                                                                selectedProvider == ModelProvider.GEMINI && catalogUiState != null ->
+                                                                    strings.catalogStatusMessage(catalogUiState, currentClockMillis)
+                                                                else -> strings.noModelsFound
+                                                            },
                                                             fontSize = 12.sp,
                                                             color = mutedText
                                                         )
@@ -675,64 +758,102 @@ fun ApiKeyDialog(
                                                 )
                                             } else {
                                                 filteredModels.forEach { model ->
-                                                    val isSelected = model.id == selectedModel
+                                                    val isActiveWorking = model.id.equals(selectedModel, ignoreCase = true)
+                                                    val isDefault = selectedProvider == ModelProvider.GEMINI &&
+                                                        defaultModel.isNotBlank() &&
+                                                        model.id.equals(defaultModel, ignoreCase = true)
+                                                    val hasAnyBadge = isDefault || model.isFreeTier || model.isAlias || model.isPreview
                                                     DropdownMenuItem(
+                                                        modifier = Modifier
+                                                            .defaultMinSize(minHeight = 48.dp)
+                                                            .testTag("model_row_${model.id}"),
+                                                        trailingIcon = if (isActiveWorking) {
+                                                            {
+                                                                Icon(
+                                                                    imageVector = Icons.Default.Check,
+                                                                    contentDescription = strings.activeModelTitle,
+                                                                    tint = accentColor,
+                                                                    modifier = Modifier
+                                                                        .size(16.dp)
+                                                                        .testTag("model_active_checkmark")
+                                                                )
+                                                            }
+                                                        } else {
+                                                            null
+                                                        },
                                                         text = {
-                                                            Row(
+                                                            Column(
                                                                 modifier = Modifier.fillMaxWidth(),
-                                                                horizontalArrangement = Arrangement.SpaceBetween,
-                                                                verticalAlignment = Alignment.CenterVertically
+                                                                verticalArrangement = Arrangement.spacedBy(2.dp)
                                                             ) {
-                                                                Column(modifier = Modifier.weight(1f)) {
-                                                                    Row(
-                                                                        verticalAlignment = Alignment.CenterVertically,
-                                                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                                Row(
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                                ) {
+                                                                    Icon(
+                                                                        imageVector = providerIconFor(model.provider),
+                                                                        contentDescription = null,
+                                                                        tint = if (isActiveWorking) accentColor else mutedText,
+                                                                        modifier = Modifier.size(14.dp)
+                                                                    )
+                                                                    Text(
+                                                                        text = model.name,
+                                                                        fontWeight = if (isActiveWorking || isDefault) FontWeight.SemiBold else FontWeight.Medium,
+                                                                        fontSize = 12.5.sp,
+                                                                        color = if (isActiveWorking) accentColor else primaryText,
+                                                                        maxLines = 2,
+                                                                        overflow = TextOverflow.Ellipsis
+                                                                    )
+                                                                }
+                                                                if (hasAnyBadge) {
+                                                                    @OptIn(ExperimentalLayoutApi::class)
+                                                                    FlowRow(
+                                                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                                        verticalArrangement = Arrangement.spacedBy(4.dp)
                                                                     ) {
-                                                                        Icon(
-                                                                            imageVector = providerIconFor(model.provider),
-                                                                            contentDescription = null,
-                                                                            tint = if (isSelected) accentColor else mutedText,
-                                                                            modifier = Modifier.size(14.dp)
-                                                                        )
-                                                                        Text(
-                                                                            text = model.name,
-                                                                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium,
-                                                                            fontSize = 12.5.sp,
-                                                                            color = if (isSelected) accentColor else primaryText,
-                                                                            maxLines = 2,
-                                                                            overflow = TextOverflow.Ellipsis,
-                                                                            modifier = Modifier.weight(1f, fill = false)
-                                                                        )
+                                                                        if (isDefault) {
+                                                                            CompactModelBadge(
+                                                                                label = strings.defaultBadgeLabel,
+                                                                                bgColor = accentColor.copy(alpha = 0.16f),
+                                                                                fgColor = accentColor,
+                                                                                modifier = Modifier.testTag("model_default_badge")
+                                                                            )
+                                                                        }
                                                                         if (model.isFreeTier) {
                                                                             FreeBadge(accentColor = accentColor)
                                                                         }
-                                                                    }
-                                                                    Text(
-                                                                        text = model.id,
-                                                                        fontSize = 10.5.sp,
-                                                                        fontFamily = FontFamily.Monospace,
-                                                                        color = mutedText,
-                                                                        maxLines = 1,
-                                                                        overflow = TextOverflow.Ellipsis
-                                                                    )
-                                                                    if (model.functionalDescription.isNotBlank()) {
-                                                                        Text(
-                                                                            text = model.functionalDescription,
-                                                                            fontSize = 11.sp,
-                                                                            color = mutedText,
-                                                                            maxLines = 2,
-                                                                            overflow = TextOverflow.Ellipsis,
-                                                                            modifier = Modifier.padding(top = 1.dp)
-                                                                        )
+                                                                        if (model.isAlias) {
+                                                                            CompactModelBadge(
+                                                                                label = strings.aliasBadgeLabel,
+                                                                                bgColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
+                                                                                fgColor = MaterialTheme.colorScheme.onTertiaryContainer
+                                                                            )
+                                                                        }
+                                                                        if (model.isPreview) {
+                                                                            CompactModelBadge(
+                                                                                label = strings.previewBadgeLabel,
+                                                                                bgColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                                                                                fgColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                                                            )
+                                                                        }
                                                                     }
                                                                 }
-                                                                if (isSelected) {
-                                                                    Spacer(modifier = Modifier.width(6.dp))
-                                                                    Icon(
-                                                                        imageVector = Icons.Default.Check,
-                                                                        contentDescription = null,
-                                                                        tint = accentColor,
-                                                                        modifier = Modifier.size(16.dp)
+                                                                Text(
+                                                                    text = model.id,
+                                                                    fontSize = 10.5.sp,
+                                                                    fontFamily = FontFamily.Monospace,
+                                                                    color = mutedText,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                                if (model.provider == ModelProvider.OPENROUTER && model.functionalDescription.isNotBlank()) {
+                                                                    Text(
+                                                                        text = model.functionalDescription,
+                                                                        fontSize = 11.sp,
+                                                                        color = mutedText,
+                                                                        maxLines = 2,
+                                                                        overflow = TextOverflow.Ellipsis,
+                                                                        modifier = Modifier.padding(top = 1.dp)
                                                                     )
                                                                 }
                                                             }
@@ -748,7 +869,7 @@ fun ApiKeyDialog(
                                         }
                                     }
 
-                                    // Dedicated uncrowded container for full Model ID & Description
+                                    // Dedicated uncrowded container for full technical Model ID (no long Gemini description)
                                     Column(
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -766,7 +887,24 @@ fun ApiKeyDialog(
                                             maxLines = 2,
                                             overflow = TextOverflow.Ellipsis
                                         )
-                                        if (activeModelInfo != null && activeModelInfo.functionalDescription.isNotBlank()) {
+                                        if (selectedProvider == ModelProvider.GEMINI &&
+                                            defaultModel.isNotBlank() &&
+                                            !defaultModel.equals(effectiveId, ignoreCase = true)
+                                        ) {
+                                            Text(
+                                                text = "${strings.defaultBadgeLabel}: $defaultModel",
+                                                fontSize = 10.5.sp,
+                                                fontFamily = FontFamily.Monospace,
+                                                color = mutedText,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.testTag("default_model_summary_text")
+                                            )
+                                        }
+                                        if (selectedProvider == ModelProvider.OPENROUTER &&
+                                            activeModelInfo != null &&
+                                            activeModelInfo.functionalDescription.isNotBlank()
+                                        ) {
                                             Text(
                                                 text = activeModelInfo.functionalDescription,
                                                 fontSize = 11.sp,
@@ -775,6 +913,54 @@ fun ApiKeyDialog(
                                                 overflow = TextOverflow.Ellipsis
                                             )
                                         }
+                                    }
+
+                                    if (selectedProvider == ModelProvider.GEMINI &&
+                                        isDefaultModelUnavailable &&
+                                        defaultModel.isNotBlank()
+                                    ) {
+                                        CatalogStatusStrip(
+                                            text = "${strings.defaultModelUnavailableNotice}: $defaultModel",
+                                            catalogUiState = CatalogUiState.EmptyCompatible(hasPreviousCache = true),
+                                            accentColor = accentColor,
+                                            mutedText = mutedText,
+                                            controlSurface = controlSurface,
+                                            testTag = "default_model_unavailable_notice"
+                                        )
+                                    }
+
+                                    // Conditional Catalog Status Alert Banner (Failure Domain A)
+                                    val statusTextForBanner = when {
+                                        selectedProvider == ModelProvider.GEMINI && catalogUiState != null ->
+                                            strings.catalogStatusMessage(catalogUiState, currentClockMillis)
+                                        !refreshModelsStatus.isNullOrBlank() -> refreshModelsStatus
+                                        else -> null
+                                    }
+                                    if (!statusTextForBanner.isNullOrBlank()) {
+                                        CatalogStatusStrip(
+                                            text = statusTextForBanner,
+                                            catalogUiState = catalogUiState,
+                                            accentColor = accentColor,
+                                            mutedText = mutedText,
+                                            controlSurface = controlSurface,
+                                            testTag = "catalog_status_banner"
+                                        )
+                                    }
+
+                                    // B10: Unsaved-key preview hint prompting Confirm to save
+                                    if (selectedProvider == ModelProvider.GEMINI && showSaveUnsavedKeyHint) {
+                                        CatalogStatusStrip(
+                                            text = strings.unsavedKeySaveHint,
+                                            catalogUiState = CatalogUiState.CachedFallback(
+                                                reason = CatalogFallbackReason.KEY_CHANGED,
+                                                cachedAtMillis = currentClockMillis,
+                                                isStale = false
+                                            ),
+                                            accentColor = accentColor,
+                                            mutedText = mutedText,
+                                            controlSurface = controlSurface,
+                                            testTag = "unsaved_key_hint_banner"
+                                        )
                                     }
                                 }
 
@@ -1038,8 +1224,13 @@ fun ApiKeyDialog(
                                 }
                             }
 
-                            // 3. Combined Language Settings Card (App Language & Translation Language dropdowns)
-                            if (onAppLanguageSelected != null || onLanguageChange != null || onTranslationLanguageSelected != null) {
+                            // 3. Combined Language Settings Card (App Language, Translation Language & Voice Search Language dropdowns)
+                            if (
+                                onAppLanguageSelected != null ||
+                                onLanguageChange != null ||
+                                onTranslationLanguageSelected != null ||
+                                onVoiceSearchLanguageSelected != null
+                            ) {
                                 Column(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1229,6 +1420,110 @@ fun ApiKeyDialog(
                                             }
                                         }
                                     }
+
+                                    if (
+                                        (onAppLanguageSelected != null || onLanguageChange != null || onTranslationLanguageSelected != null) &&
+                                        onVoiceSearchLanguageSelected != null
+                                    ) {
+                                        HorizontalDivider(color = dividerColor, thickness = 1.dp)
+                                    }
+
+                                    if (onVoiceSearchLanguageSelected != null) {
+                                        val voiceOptions = listOf(
+                                            "de" to strings.voiceSearchLanguageGerman,
+                                            "en" to strings.voiceSearchLanguageEnglish
+                                        )
+                                        val normalizedVoiceLang = com.example.ui.theme.ThemePreferences.normalizeVoiceSearchLanguage(
+                                            voiceSearchLanguage
+                                        )
+                                        val selectedVoiceLabel = voiceOptions
+                                            .firstOrNull { it.first.equals(normalizedVoiceLang, ignoreCase = true) }
+                                            ?.second ?: strings.voiceSearchLanguageGerman
+
+                                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            SheetSectionLabel(
+                                                icon = Icons.Default.Mic,
+                                                title = strings.voiceSearchLanguageSectionTitle,
+                                                accentColor = accentColor,
+                                                primaryText = primaryText
+                                            )
+
+                                            Box(modifier = Modifier.fillMaxWidth()) {
+                                                Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .defaultMinSize(minHeight = 48.dp)
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                        .background(controlSurface)
+                                                        .clickable { voiceLanguageDropdownExpanded = true }
+                                                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                                                        .testTag("voice_lang_dropdown_button"),
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                ) {
+                                                    Text(
+                                                        text = selectedVoiceLabel,
+                                                        fontSize = 13.sp,
+                                                        fontWeight = FontWeight.Medium,
+                                                        color = primaryText,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis,
+                                                        modifier = Modifier.weight(1f)
+                                                    )
+                                                    Icon(
+                                                        imageVector = Icons.Default.KeyboardArrowDown,
+                                                        contentDescription = null,
+                                                        tint = mutedText,
+                                                        modifier = Modifier.size(18.dp)
+                                                    )
+                                                }
+
+                                                DropdownMenu(
+                                                    expanded = voiceLanguageDropdownExpanded,
+                                                    onDismissRequest = { voiceLanguageDropdownExpanded = false },
+                                                    shape = RoundedCornerShape(12.dp),
+                                                    containerColor = cardSurface,
+                                                    border = BorderStroke(1.dp, dividerColor)
+                                                ) {
+                                                    voiceOptions.forEach { (code, label) ->
+                                                        val isSelected = normalizedVoiceLang.equals(code, ignoreCase = true)
+                                                        DropdownMenuItem(
+                                                            modifier = Modifier
+                                                                .defaultMinSize(minHeight = 48.dp)
+                                                                .testTag("voice_lang_${code}_button"),
+                                                            text = {
+                                                                Row(
+                                                                    modifier = Modifier.fillMaxWidth(),
+                                                                    verticalAlignment = Alignment.CenterVertically,
+                                                                    horizontalArrangement = Arrangement.SpaceBetween
+                                                                ) {
+                                                                    Text(
+                                                                        text = label,
+                                                                        fontSize = 13.sp,
+                                                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
+                                                                        color = if (isSelected) accentColor else primaryText
+                                                                    )
+                                                                    if (isSelected) {
+                                                                        Spacer(modifier = Modifier.width(12.dp))
+                                                                        Icon(
+                                                                            imageVector = Icons.Default.Check,
+                                                                            contentDescription = null,
+                                                                            tint = accentColor,
+                                                                            modifier = Modifier.size(16.dp)
+                                                                        )
+                                                                    }
+                                                                }
+                                                            },
+                                                            onClick = {
+                                                                onVoiceSearchLanguageSelected(code)
+                                                                voiceLanguageDropdownExpanded = false
+                                                            }
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
 
@@ -1344,17 +1639,111 @@ private fun providerIconFor(provider: ModelProvider): ImageVector = when (provid
 
 @Composable
 private fun FreeBadge(accentColor: Color) {
+    CompactModelBadge(
+        label = "Free",
+        bgColor = accentColor.copy(alpha = 0.14f),
+        fgColor = accentColor
+    )
+}
+
+@Composable
+private fun CompactModelBadge(
+    label: String,
+    bgColor: Color,
+    fgColor: Color,
+    modifier: Modifier = Modifier
+) {
     Box(
-        modifier = Modifier
+        modifier = modifier
             .clip(RoundedCornerShape(6.dp))
-            .background(accentColor.copy(alpha = 0.14f))
+            .background(bgColor)
             .padding(horizontal = 6.dp, vertical = 2.dp)
     ) {
         Text(
-            text = "Free",
-            color = accentColor,
+            text = label,
+            color = fgColor,
             fontSize = 10.sp,
-            fontWeight = FontWeight.SemiBold
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun CatalogStatusStrip(
+    text: String,
+    catalogUiState: CatalogUiState?,
+    accentColor: Color,
+    mutedText: Color,
+    controlSurface: Color,
+    testTag: String
+) {
+    val isError = catalogUiState is CatalogUiState.AuthError ||
+        catalogUiState is CatalogUiState.MissingKey ||
+        catalogUiState is CatalogUiState.CorruptCache ||
+        (catalogUiState is CatalogUiState.EmptyCompatible && !catalogUiState.hasPreviousCache)
+    val isOfflineOrFallback = catalogUiState is CatalogUiState.Offline ||
+        catalogUiState is CatalogUiState.ServerError ||
+        catalogUiState is CatalogUiState.CachedFallback ||
+        (catalogUiState is CatalogUiState.EmptyCompatible && catalogUiState.hasPreviousCache)
+    val isFresh = catalogUiState is CatalogUiState.Fresh
+
+    val bgColor = when {
+        isError -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.65f)
+        isOfflineOrFallback -> MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f)
+        isFresh -> accentColor.copy(alpha = 0.10f)
+        else -> controlSurface
+    }
+    val fgColor = when {
+        isError -> MaterialTheme.colorScheme.onErrorContainer
+        isOfflineOrFallback -> MaterialTheme.colorScheme.onSecondaryContainer
+        isFresh -> accentColor
+        else -> mutedText
+    }
+    val icon = when {
+        isError -> Icons.Default.Error
+        catalogUiState is CatalogUiState.Offline ||
+            (catalogUiState as? CatalogUiState.CachedFallback)?.reason == CatalogFallbackReason.OFFLINE ->
+            Icons.Default.CloudOff
+        isOfflineOrFallback -> Icons.Default.WarningAmber
+        isFresh -> Icons.Default.CheckCircle
+        else -> Icons.Default.AutoAwesome
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(bgColor)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .semantics(mergeDescendants = true) {}
+            .testTag(testTag),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (catalogUiState is CatalogUiState.Loading) {
+            CircularProgressIndicator(
+                modifier = Modifier.size(14.dp),
+                strokeWidth = 2.dp,
+                color = accentColor
+            )
+        } else {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = fgColor,
+                modifier = Modifier.size(15.dp)
+            )
+        }
+        Text(
+            text = text,
+            fontSize = 11.5.sp,
+            fontWeight = FontWeight.Medium,
+            color = fgColor,
+            lineHeight = 15.sp,
+            maxLines = 4,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
         )
     }
 }

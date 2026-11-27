@@ -11,7 +11,7 @@ data class NotebookSettings(
     val themeColorId: String = "Dunkelblau",
     val themeMode: String = "auto", // "auto", "light", "dark"
     val selectedProvider: String = "GEMINI",
-    val selectedModel: String = "gemini-2.5-flash",
+    val selectedModel: String = "gemini-3.8-flash",
     val customApiKey: String = "",
     val openRouterApiKey: String = "",
     val dailyRequestsRemaining: Int = 20,
@@ -112,7 +112,7 @@ data class NotebookSettings(
                         themeColorId = obj.optString("themeColorId", "Schiefer"),
                         themeMode = obj.optString("themeMode", "auto"),
                         selectedProvider = obj.optString("selectedProvider", "GEMINI"),
-                        selectedModel = obj.optString("selectedModel", "gemini-2.5-flash"),
+                        selectedModel = obj.optString("selectedModel", "gemini-3.8-flash"),
                         customApiKey = "", // Excluded from export
                         openRouterApiKey = "", // Excluded from export
                         storageFolderUri = "", // Excluded from export
@@ -147,8 +147,8 @@ data class NotebookSettings(
                 val aiObj = root.optJSONObject("ai")
                 val selectedProvider = aiObj?.optString("provider", "GEMINI")
                     ?: root.optString("selectedProvider", "GEMINI")
-                val selectedModel = aiObj?.optString("modelId", "gemini-2.5-flash")
-                    ?: root.optString("selectedModel", "gemini-2.5-flash")
+                val selectedModel = aiObj?.optString("modelId", "gemini-3.8-flash")
+                    ?: root.optString("selectedModel", "gemini-3.8-flash")
                 val customApiKey = aiObj?.optString("apiKey", "")
                     ?: root.optString("customApiKey", "")
                 val openRouterApiKey = aiObj?.optString("openRouterApiKey", "")

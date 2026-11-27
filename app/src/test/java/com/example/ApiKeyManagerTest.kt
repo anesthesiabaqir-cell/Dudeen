@@ -81,12 +81,25 @@ class ApiKeyManagerTest {
         """.trimIndent()
 
         val parsed = apiKeyManager.parseGeminiModelsJson(sampleJson)
-        // Only generateContent models are included (embedding is filtered out)
+        // Only generateContent text models are included (embedding is filtered out)
         assertEquals(2, parsed.size)
         assertEquals("gemini-2.5-flash", parsed[0].id)
         assertEquals("Gemini 2.5 Flash", parsed[0].name)
+        assertEquals("", parsed[0].functionalDescription)
+        assertTrue(parsed[0].isFreeTier)
         assertEquals("gemini-2.5-pro", parsed[1].id)
         assertEquals("Gemini 2.5 Pro", parsed[1].name)
+        assertFalse(parsed[1].isFreeTier)
+    }
+
+    @Test
+    fun testGeminiHasNoHardcodedFallbackAndPreservesUnknownLiveIds() {
+        assertTrue(ApiKeyManager.getModelsForProvider(ModelProvider.GEMINI).isEmpty())
+        assertTrue(apiKeyManager.getCachedGeminiModels().isEmpty())
+        assertEquals("", apiKeyManager.getSelectedModel(ModelProvider.GEMINI))
+
+        apiKeyManager.saveSelectedModel("gemini-9.0-experimental-flash", ModelProvider.GEMINI)
+        assertEquals("gemini-9.0-experimental-flash", apiKeyManager.getSelectedModel(ModelProvider.GEMINI))
     }
 
     @Test

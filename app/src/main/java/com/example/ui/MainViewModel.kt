@@ -8,8 +8,16 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.AiModelInfo
 import com.example.data.ApiKeyManager
+import com.example.data.CatalogFallbackReason
+import com.example.data.CatalogUiState
+import com.example.data.FailoverSwitchNotice
+import com.example.data.GeminiClock
 import com.example.data.GeminiModelInfo
+import com.example.data.GenerationErrorState
+import com.example.data.KeySource
 import com.example.data.ModelProvider
+import com.example.data.SystemGeminiClock
+import com.example.data.remote.GeminiExecutionException
 import com.example.data.local.AppDatabase
 import com.example.data.local.ExternalHistoryStorage
 import com.example.data.local.SearchQueryEntity
@@ -35,7 +43,9 @@ import com.example.util.HistorySortField
 import com.example.util.SortDirection
 import com.example.util.ExportSharingManager
 import com.example.util.GermanTtsManager
+import com.example.ui.i18n.AppStrings
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -48,6 +58,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.io.IOException
+import java.net.SocketTimeoutException
 
 private val VIEWMODEL_WORD_SPLIT_REGEX = Regex("[\\s,;]+")
 
@@ -74,7 +86,7 @@ data class ImportMultiChoice(
 data class PostImportApiKeyPrompt(
     val notebookName: String,
     val provider: String = "GEMINI",
-    val modelId: String = "gemini-2.5-flash"
+    val modelId: String = "gemini-3.8-flash"
 )
 
 data class MainUiState(
@@ -92,10 +104,16 @@ data class MainUiState(
     val geminiApiKeyInput: String = "",
     val openRouterApiKeyInput: String = "",
     val otherApiKeyInput: String = "",
-    val selectedModel: String = ApiKeyManager.DEFAULT_MODEL,
+    val selectedModel: String = "",
+    val defaultModel: String = "",
+    val isDefaultModelUnavailable: Boolean = false,
     val availableModels: List<AiModelInfo> = emptyList(),
     val isRefreshingModels: Boolean = false,
     val refreshModelsStatus: String? = null,
+    val catalogUiState: CatalogUiState? = null,
+    val showSaveUnsavedKeyHint: Boolean = false,
+    val generationErrorState: GenerationErrorState? = null,
+    val failoverNotice: FailoverSwitchNotice? = null,
     val selectedNumberTab: Int = 0, // 0: Singular, 1: Plural, 2: Both
     val selectedHistoryFilter: Int = 0, // 0: Alle, 1: Nomen, 2: Verben, 3: Sätze, 4: Wörter, 5: Adjektive
     val historySortOptions: Map<Int, HistorySortOption> = mapOf(
@@ -122,6 +140,7 @@ data class MainUiState(
     val themeMode: String = "auto", // "auto", "light", "dark"
     val appLanguage: String = "de", // "de", "en", "ar"
     val translationLanguage: String = "en", // "en", "ar"
+    val voiceSearchLanguage: String = "de", // "de", "en" (independent of appLanguage)
     val isCreateNotebookDialogOpen: Boolean = false,
     val isManageNotebooksDialogOpen: Boolean = false,
     val backupFolders: List<BackupFolder> = emptyList(),
@@ -147,13 +166,22 @@ data class MainUiState(
     )
 )
 
-class MainViewModel(application: Application) : AndroidViewModel(application) {
+class MainViewModel @JvmOverloads constructor(
+    application: Application,
+    private val clock: GeminiClock = SystemGeminiClock,
+    private val customGeminiService: GeminiDeclensionService? = null,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
+) : AndroidViewModel(application) {
 
     val notebookRepository: NotebookRepository = NotebookRepository(application)
     val notebookBackupManager: NotebookBackupManager = NotebookBackupManager(application, notebookRepository)
     private val database: AppDatabase = AppDatabase.getDatabase(application)
-    private val apiKeyManager: ApiKeyManager = ApiKeyManager(application)
-    private val geminiService: GeminiDeclensionService = GeminiDeclensionService(application)
+    private val apiKeyManager: ApiKeyManager = ApiKeyManager(application, clock)
+    private val geminiService: GeminiDeclensionService = customGeminiService ?: GeminiDeclensionService(
+        context = application,
+        clock = clock,
+        ioDispatcher = ioDispatcher
+    )
     private val externalStorage: ExternalHistoryStorage = ExternalHistoryStorage(application)
     private val repository: WordRepository = WordRepository(
         historyDao = database.wordHistoryDao(),
@@ -161,10 +189,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         apiKeyManager = apiKeyManager,
         searchQueryDao = database.searchQueryDao(),
         externalHistoryStorage = externalStorage,
-        notebookRepository = notebookRepository
+        notebookRepository = notebookRepository,
+        clock = clock,
+        ioDispatcher = ioDispatcher
     )
     private val themePreferences: ThemePreferences = ThemePreferences(application)
     private val ttsManager: GermanTtsManager = GermanTtsManager(application)
+
+    private companion object {
+        const val AUTO_REFRESH_TTL_MS = 30_000L
+        val AUTO_BACKOFF_SCHEDULE_MS = longArrayOf(10_000L, 30_000L, 60_000L)
+    }
+
+    private var geminiRefreshJob: Job? = null
+    private var geminiRefreshInFlightKeyFp: String? = null
+    private var latestGeminiRefreshSeq: Long = 0L
+    private var lastLiveRefreshAtMillis: Long = 0L
+    private var lastLiveRefreshKeyFp: String = ""
+    private var consecutiveAutoFailures: Int = 0
+    private var nextAutoRetryAtMillis: Long = 0L
+    private var lastAutoFailureKeyFp: String = ""
+    private var lastAutoFailureWasOffline: Boolean = false
 
     val isSpeaking: StateFlow<Boolean> = ttsManager.isSpeaking
     val currentlySpokenText: StateFlow<String?> = ttsManager.currentlySpokenText
@@ -198,14 +243,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         MainUiState(
             hasApiKey = repository.isApiKeyConfigured(),
             selectedProvider = initialProvider,
-            selectedModel = repository.getSelectedModel(initialProvider),
+            selectedModel = repository.getActiveModel(initialProvider),
+            defaultModel = repository.getDefaultModel(initialProvider),
             selectedTheme = AppThemePackage.fromId(
                 initialActiveNotebook.settings.themeColorId.ifBlank { themePreferences.getSelectedTheme().id }
             ),
             activeNotebook = initialActiveNotebook,
             themeMode = initialActiveNotebook.settings.themeMode.ifBlank { themePreferences.getThemeMode() },
             appLanguage = themePreferences.getAppLanguage(),
-            translationLanguage = themePreferences.getTranslationLanguage()
+            translationLanguage = themePreferences.getTranslationLanguage(),
+            voiceSearchLanguage = themePreferences.getVoiceSearchLanguage()
         )
     )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
@@ -272,7 +319,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val isConfigured = notebookSettings.customApiKey.isNotBlank() ||
                     notebookSettings.openRouterApiKey.isNotBlank() ||
                     repository.isApiKeyConfigured()
-                val currentModel = notebookSettings.selectedModel.ifBlank { repository.getSelectedModel(provider) }
+                val storedActiveForProvider = repository.getActiveModel(provider)
+                val storedDefaultForProvider = repository.getDefaultModel(provider)
+                val currentModel = if (provider == ModelProvider.GEMINI) {
+                    storedActiveForProvider.ifBlank { notebookSettings.selectedModel }
+                } else {
+                    notebookSettings.selectedModel.ifBlank { storedActiveForProvider }
+                }
+                val currentDefaultModel = if (provider == ModelProvider.GEMINI) {
+                    storedDefaultForProvider.ifBlank { notebookSettings.selectedModel }
+                } else {
+                    notebookSettings.selectedModel.ifBlank { storedDefaultForProvider }
+                }
                 val geminiKey = notebookSettings.customApiKey.ifBlank { repository.getUserEnteredGeminiKey() }
                 val openRouterKey = notebookSettings.openRouterApiKey.ifBlank { repository.getOpenRouterApiKey() }
                 val (remaining, total) = repository.getDailyUsage(provider, currentModel)
@@ -290,6 +348,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val activeTranslationLanguage = if (currentTranslationLanguage.isNotBlank()) currentTranslationLanguage else notebookSettings.translationLanguage.ifBlank { "en" }
                 themePreferences.saveTranslationLanguage(activeTranslationLanguage)
 
+                val initialGeminiSnapshot = if (provider == ModelProvider.GEMINI) {
+                    repository.inspectInitialGeminiCatalogState()
+                } else {
+                    null
+                }
+                val initialModels = initialGeminiSnapshot?.models ?: repository.getAvailableModelsForProvider(provider)
+                val initialCatalogState = initialGeminiSnapshot?.catalogState
+                val initialStatus = initialCatalogState?.let {
+                    AppStrings.get(activeLanguage).catalogStatusMessage(it, clock.nowMillis())
+                }
+                val isDefaultMissing = provider == ModelProvider.GEMINI &&
+                    repository.isDefaultModelMissingInCatalog(initialModels, provider)
+
+                val activeVoiceSearchLanguage = themePreferences.getVoiceSearchLanguage()
+
                 _uiState.update { current ->
                     current.copy(
                         allNotebooks = allNotebooks,
@@ -298,6 +371,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         themeMode = activeThemeMode,
                         appLanguage = activeLanguage,
                         translationLanguage = activeTranslationLanguage,
+                        voiceSearchLanguage = activeVoiceSearchLanguage,
                         hasApiKey = isConfigured,
                         isStartupSettingsLoaded = true,
                         selectedProvider = provider,
@@ -306,12 +380,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         openRouterApiKeyInput = openRouterKey,
                         otherApiKeyInput = openRouterKey,
                         selectedModel = currentModel,
-                        availableModels = repository.getAvailableModelsForProvider(provider),
+                        defaultModel = currentDefaultModel,
+                        isDefaultModelUnavailable = isDefaultMissing,
+                        availableModels = initialModels,
+                        catalogUiState = initialCatalogState,
+                        refreshModelsStatus = initialStatus,
                         selectedTheme = activeTheme,
                         remainingDailyRequests = remaining,
                         totalDailyQuota = total,
                         selectedHistoryFolderName = folderName
                     )
+                }
+
+                if (provider == ModelProvider.GEMINI && isConfigured && (
+                        initialModels.isEmpty() ||
+                            initialCatalogState is CatalogUiState.CorruptCache ||
+                            initialGeminiSnapshot?.isKeyChangedFallback == true ||
+                            (initialCatalogState is CatalogUiState.CachedFallback && initialCatalogState.isStale)
+                        )
+                ) {
+                    withContext(Dispatchers.Main) {
+                        requestGeminiModelRefresh(manual = false)
+                    }
                 }
             } catch (e: Throwable) {
                 Log.e("MainViewModel", "Failed to load initial notebook settings", e)
@@ -417,10 +507,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private var activeSearchJob: Job? = null
+    @Volatile
+    private var inFlightSearchSignature: String? = null
+    private var failoverDismissJob: Job? = null
 
     fun cancelSearch() {
         activeSearchJob?.cancel()
         activeSearchJob = null
+        inFlightSearchSignature = null
         _uiState.update {
             it.copy(
                 isSearching = false
@@ -428,15 +522,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun onSearch(specificQuery: String? = null) {
-        if (_uiState.value.isSearching) {
-            cancelSearch()
-            return
-        }
+    fun getRedactedDiagnostics(report: com.example.data.AttemptReport?): String {
+        val activeKey = repository.getActiveApiKey()
+        return report?.formatDiagnostics(activeKey).orEmpty()
+    }
 
-        val targetQuery = specificQuery ?: _uiState.value.searchQuery
-        val trimmed = targetQuery.trim()
+    fun onSearch(specificQuery: String? = null) {
+        val originalQuery = specificQuery ?: _uiState.value.searchQuery
+        val trimmed = originalQuery.trim()
+        val transLang = _uiState.value.translationLanguage
+        val selectedTypeAtStart = _uiState.value.selectedGrammarType
+        val requestSignature = "${trimmed.lowercase()}|${selectedTypeAtStart.name}|$transLang"
+
+        if (_uiState.value.isSearching) {
+            if (trimmed.isNotEmpty() && requestSignature == inFlightSearchSignature) {
+                // Single-flight: ignore duplicate tap for the exact same in-flight query
+                return
+            }
+            cancelSearch()
+        }
         val isWörterTab = _uiState.value.selectedGrammarType == GrammarType.NOMEN_LIST
+        val strings = AppStrings.get(_uiState.value.appLanguage)
 
         if (trimmed.isEmpty()) {
             val emptyMsg = when (_uiState.value.selectedGrammarType) {
@@ -451,113 +557,136 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val hasKey = repository.isApiKeyConfigured()
         if (!hasKey) {
-            val providerName = _uiState.value.selectedProvider.displayName
+            val genError = GenerationErrorState.MissingKey
             _uiState.update {
                 it.copy(
                     isApiKeyDialogOpen = true,
-                    errorMessage = "Bitte konfigurieren Sie Ihren API-Schlüssel für $providerName in den Einstellungen."
+                    generationErrorState = genError,
+                    errorMessage = strings.generationErrorMessage(genError)
                 )
             }
             return
         }
 
         activeSearchJob?.cancel()
+        inFlightSearchSignature = requestSignature
         activeSearchJob = viewModelScope.launch {
-            val transLang = _uiState.value.translationLanguage
-            val selectedTypeAtStart = _uiState.value.selectedGrammarType
+            val currentQueryToPreserve = _uiState.value.searchQuery
+            val effectiveSearchInput = if (specificQuery != null) trimmed else currentQueryToPreserve.ifBlank { trimmed }
+
             _uiState.update {
                 it.copy(
                     isSearching = true,
                     errorMessage = null,
-                    searchQuery = trimmed
+                    generationErrorState = null,
+                    failoverNotice = null,
+                    searchQuery = effectiveSearchInput
                 )
             }
 
             try {
-                if (isWörterTab) {
-                    // Wörter field is dedicated to word(s) translation - NEVER treated as sentence
-                    val listResult = repository.searchGrammar(trimmed, GrammarType.NOMEN_LIST, transLang)
-                    refreshUsageQuota()
-                    val declension = when (listResult) {
-                        is GrammarResult.NomenList -> listResult.declension
-                        is GrammarResult.Noun -> listResult.declension
-                        is GrammarResult.Sentence -> listResult.declension
-                        is GrammarResult.Verb -> throw IllegalStateException("Unerwartetes Ergebnis")
-                        is GrammarResult.Adjektiv -> throw IllegalStateException("Unerwartetes Ergebnis")
+                val targetGrammarType = when {
+                    isWörterTab -> GrammarType.NOMEN_LIST
+                    selectedTypeAtStart == GrammarType.ADJEKTIV -> GrammarType.ADJEKTIV
+                    selectedTypeAtStart == GrammarType.VERB -> GrammarType.VERB
+                    else -> {
+                        val words = trimmed.split(VIEWMODEL_WORD_SPLIT_REGEX).filter { it.isNotBlank() }
+                        if (words.size >= 2) GrammarType.SENTENCE else GrammarType.NOMEN
                     }
-                    val initialManual = findExistingManualTranslation(trimmed, GrammarType.NOMEN_LIST.displayName)
-                    _uiState.update {
-                        it.copy(
-                            isSearching = false,
-                            currentResult = declension,
-                            currentGrammarResult = GrammarResult.NomenList(declension),
-                            currentManualTranslation = initialManual,
-                            errorMessage = null
-                        )
-                    }
-                } else if (selectedTypeAtStart == GrammarType.ADJEKTIV) {
-                    val adjResult = repository.searchAdjektiv(trimmed, transLang)
-                    refreshUsageQuota()
-                    val initialManual = findExistingManualTranslation(trimmed, GrammarType.ADJEKTIV.displayName)
-                    _uiState.update {
-                        it.copy(
-                            isSearching = false,
-                            currentGrammarResult = GrammarResult.Adjektiv(adjResult),
-                            currentResult = null,
-                            currentManualTranslation = initialManual,
-                            errorMessage = null
-                        )
-                    }
-                } else if (selectedTypeAtStart == GrammarType.VERB) {
-                    val verbResult = repository.searchVerb(trimmed, transLang)
-                    refreshUsageQuota()
-                    val initialManual = findExistingManualTranslation(trimmed, GrammarType.VERB.displayName)
-                    _uiState.update {
-                        it.copy(
-                            isSearching = false,
-                            currentGrammarResult = GrammarResult.Verb(verbResult),
-                            currentResult = null,
-                            currentManualTranslation = initialManual,
-                            errorMessage = null
-                        )
-                    }
+                }
+
+                val outcome = repository.searchGrammarWithMetadata(trimmed, targetGrammarType, transLang)
+                val grammarResult = outcome.result
+                val activeUsedModel = outcome.usedModelId
+
+                val updatedProvider = _uiState.value.selectedProvider
+                val updatedSelectedModel = if (activeUsedModel.isNotBlank()) {
+                    activeUsedModel
                 } else {
-                    // Nomen & Sätze: 2 or more words = Sentence, 1 word = Noun (supporting spaces, commas, etc.)
-                    val words = trimmed.split(VIEWMODEL_WORD_SPLIT_REGEX).filter { it.isNotBlank() }
-                    val isSentence = words.size >= 2
-                    if (isSentence) {
-                        val sentenceResult = repository.searchGrammar(trimmed, GrammarType.SENTENCE, transLang)
-                        refreshUsageQuota()
-                        val declension = when (sentenceResult) {
-                            is GrammarResult.Sentence -> sentenceResult.declension
-                            is GrammarResult.Noun -> sentenceResult.declension
-                            is GrammarResult.NomenList -> sentenceResult.declension
-                            is GrammarResult.Verb -> throw IllegalStateException("Unerwartetes Ergebnis")
-                            is GrammarResult.Adjektiv -> throw IllegalStateException("Unerwartetes Ergebnis")
-                        }
-                        val initialManual = findExistingManualTranslation(trimmed, GrammarType.SENTENCE.displayName)
-                        _uiState.update {
-                            it.copy(
-                                isSearching = false,
-                                currentResult = declension,
-                                currentGrammarResult = GrammarResult.Sentence(declension),
-                                currentManualTranslation = initialManual,
-                                errorMessage = null
-                            )
-                        }
-                    } else {
-                        val declensionResult = repository.searchWord(trimmed, transLang)
-                        refreshUsageQuota()
-                        val initialManual = findExistingManualTranslation(trimmed, GrammarType.NOMEN.displayName)
-                        _uiState.update {
-                            it.copy(
-                                isSearching = false,
-                                currentResult = declensionResult,
-                                currentGrammarResult = GrammarResult.Noun(declensionResult),
-                                currentManualTranslation = initialManual,
-                                errorMessage = null
-                            )
-                        }
+                    _uiState.value.selectedModel
+                }
+                val updatedDefaultModel = repository.getDefaultModel(updatedProvider)
+                    .ifBlank { _uiState.value.defaultModel }
+                val (remaining, total) = repository.getDailyUsage(updatedProvider, updatedSelectedModel)
+
+                failoverDismissJob?.cancel()
+                val notice: FailoverSwitchNotice? = null
+                val lookupTypeName = when (grammarResult) {
+                    is GrammarResult.NomenList -> GrammarType.NOMEN_LIST.displayName
+                    is GrammarResult.Adjektiv -> GrammarType.ADJEKTIV.displayName
+                    is GrammarResult.Verb -> GrammarType.VERB.displayName
+                    is GrammarResult.Sentence -> GrammarType.SENTENCE.displayName
+                    is GrammarResult.Noun -> GrammarType.NOMEN.displayName
+                }
+                val initialManual = findExistingManualTranslation(trimmed, lookupTypeName)
+
+                _uiState.update { current ->
+                    when (grammarResult) {
+                        is GrammarResult.NomenList -> current.copy(
+                            isSearching = false,
+                            currentResult = grammarResult.declension,
+                            currentGrammarResult = grammarResult,
+                            currentManualTranslation = initialManual,
+                            selectedModel = updatedSelectedModel,
+                            defaultModel = updatedDefaultModel,
+                            remainingDailyRequests = remaining,
+                            totalDailyQuota = total,
+                            failoverNotice = notice,
+                            errorMessage = null,
+                            generationErrorState = null
+                        )
+                        is GrammarResult.Adjektiv -> current.copy(
+                            isSearching = false,
+                            currentGrammarResult = grammarResult,
+                            currentResult = null,
+                            currentManualTranslation = initialManual,
+                            selectedModel = updatedSelectedModel,
+                            defaultModel = updatedDefaultModel,
+                            remainingDailyRequests = remaining,
+                            totalDailyQuota = total,
+                            failoverNotice = notice,
+                            errorMessage = null,
+                            generationErrorState = null
+                        )
+                        is GrammarResult.Verb -> current.copy(
+                            isSearching = false,
+                            currentGrammarResult = grammarResult,
+                            currentResult = null,
+                            currentManualTranslation = initialManual,
+                            selectedModel = updatedSelectedModel,
+                            defaultModel = updatedDefaultModel,
+                            remainingDailyRequests = remaining,
+                            totalDailyQuota = total,
+                            failoverNotice = notice,
+                            errorMessage = null,
+                            generationErrorState = null
+                        )
+                        is GrammarResult.Sentence -> current.copy(
+                            isSearching = false,
+                            currentResult = grammarResult.declension,
+                            currentGrammarResult = grammarResult,
+                            currentManualTranslation = initialManual,
+                            selectedModel = updatedSelectedModel,
+                            defaultModel = updatedDefaultModel,
+                            remainingDailyRequests = remaining,
+                            totalDailyQuota = total,
+                            failoverNotice = notice,
+                            errorMessage = null,
+                            generationErrorState = null
+                        )
+                        is GrammarResult.Noun -> current.copy(
+                            isSearching = false,
+                            currentResult = grammarResult.declension,
+                            currentGrammarResult = grammarResult,
+                            currentManualTranslation = initialManual,
+                            selectedModel = updatedSelectedModel,
+                            defaultModel = updatedDefaultModel,
+                            remainingDailyRequests = remaining,
+                            totalDailyQuota = total,
+                            failoverNotice = notice,
+                            errorMessage = null,
+                            generationErrorState = null
+                        )
                     }
                 }
             } catch (e: CancellationException) {
@@ -566,16 +695,68 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         isSearching = false
                     )
                 }
-            } catch (e: Exception) {
-                _uiState.update {
-                    it.copy(
+            } catch (e: GeminiExecutionException) {
+                val activeProvider = _uiState.value.selectedProvider
+                val refreshedCatalog = if (activeProvider == ModelProvider.GEMINI) {
+                    repository.getAvailableModelsForProvider(ModelProvider.GEMINI)
+                } else {
+                    _uiState.value.availableModels
+                }
+                val repairedModel = if (activeProvider == ModelProvider.GEMINI) {
+                    repository.getActiveModel(ModelProvider.GEMINI)
+                } else {
+                    _uiState.value.selectedModel
+                }
+                val preservedDefault = if (activeProvider == ModelProvider.GEMINI) {
+                    repository.getDefaultModel(ModelProvider.GEMINI).ifBlank { _uiState.value.defaultModel }
+                } else {
+                    _uiState.value.defaultModel
+                }
+                val defaultMissing = activeProvider == ModelProvider.GEMINI &&
+                    repository.isDefaultModelMissingInCatalog(refreshedCatalog, ModelProvider.GEMINI)
+                _uiState.update { current ->
+                    val currentStrings = AppStrings.get(current.appLanguage)
+                    current.copy(
                         isSearching = false,
-                        errorMessage = e.message ?: "Fehler beim Abrufen der Grammatikdaten."
+                        availableModels = refreshedCatalog,
+                        selectedModel = repairedModel,
+                        defaultModel = preservedDefault,
+                        isDefaultModelUnavailable = defaultMissing,
+                        generationErrorState = e.errorState,
+                        errorMessage = currentStrings.generationErrorMessage(e.errorState)
+                    )
+                }
+            } catch (e: SocketTimeoutException) {
+                _uiState.update { current ->
+                    val err = GenerationErrorState.Timeout()
+                    current.copy(
+                        isSearching = false,
+                        generationErrorState = err,
+                        errorMessage = AppStrings.get(current.appLanguage).generationErrorMessage(err)
+                    )
+                }
+            } catch (e: IOException) {
+                _uiState.update { current ->
+                    val err = if (!repository.isNetworkAvailable()) GenerationErrorState.Offline else GenerationErrorState.ServerError(message = e.message)
+                    current.copy(
+                        isSearching = false,
+                        generationErrorState = err,
+                        errorMessage = AppStrings.get(current.appLanguage).generationErrorMessage(err)
+                    )
+                }
+            } catch (e: Exception) {
+                _uiState.update { current ->
+                    val err = GenerationErrorState.ServerError(message = e.message)
+                    current.copy(
+                        isSearching = false,
+                        generationErrorState = err,
+                        errorMessage = AppStrings.get(current.appLanguage).generationErrorMessage(err)
                     )
                 }
             } finally {
                 if (activeSearchJob == coroutineContext[Job]) {
                     activeSearchJob = null
+                    inFlightSearchSignature = null
                 }
             }
         }
@@ -686,96 +867,170 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onOpenApiKeyDialog() {
         val provider = repository.getSelectedProvider()
-        val currentModel = repository.getSelectedModel(provider)
+        val currentModel = repository.getActiveModel(provider)
+        val defaultModel = repository.getDefaultModel(provider)
         val geminiKey = repository.getUserEnteredGeminiKey()
         val openRouterKey = repository.getOpenRouterApiKey()
         val (remaining, total) = repository.getDailyUsage(provider, currentModel)
-
-        val models = repository.getAvailableModelsForProvider(provider)
         val currentLanguage = themePreferences.getAppLanguage()
 
-        _uiState.value = _uiState.value.copy(
-            isApiKeyDialogOpen = true,
-            appLanguage = currentLanguage,
-            selectedProvider = provider,
-            apiKeyInput = geminiKey,
-            geminiApiKeyInput = geminiKey,
-            openRouterApiKeyInput = openRouterKey,
-            otherApiKeyInput = openRouterKey,
-            selectedModel = currentModel,
-            availableModels = models,
-            testKeyResult = null,
-            isTestingKey = false,
-            refreshModelsStatus = null,
-            remainingDailyRequests = remaining,
-            totalDailyQuota = total
-        )
+        val initialSync = if (provider == ModelProvider.GEMINI) {
+            repository.inspectInitialGeminiCatalogState()
+        } else {
+            null
+        }
+        val models = initialSync?.models ?: repository.getAvailableModelsForProvider(provider)
+        val initialStatus = initialSync?.catalogState?.let {
+            AppStrings.get(currentLanguage).catalogStatusMessage(it, clock.nowMillis())
+        }
+        val isDefaultMissing = provider == ModelProvider.GEMINI &&
+            repository.isDefaultModelMissingInCatalog(models, provider)
 
-        if (provider == ModelProvider.GEMINI && models.isEmpty() && repository.getGeminiApiKey().isNotBlank()) {
-            onRefreshGeminiModels()
+        _uiState.update {
+            it.copy(
+                isApiKeyDialogOpen = true,
+                appLanguage = currentLanguage,
+                selectedProvider = provider,
+                apiKeyInput = geminiKey,
+                geminiApiKeyInput = geminiKey,
+                openRouterApiKeyInput = openRouterKey,
+                otherApiKeyInput = openRouterKey,
+                selectedModel = currentModel,
+                defaultModel = defaultModel,
+                isDefaultModelUnavailable = isDefaultMissing,
+                availableModels = models,
+                testKeyResult = null,
+                isTestingKey = false,
+                catalogUiState = initialSync?.catalogState,
+                showSaveUnsavedKeyHint = false,
+                refreshModelsStatus = initialStatus,
+                remainingDailyRequests = remaining,
+                totalDailyQuota = total
+            )
+        }
+
+        if (provider == ModelProvider.GEMINI) {
+            requestGeminiModelRefresh(manual = false)
         }
     }
 
     fun onCloseApiKeyDialog() {
-        _uiState.value = _uiState.value.copy(
-            isApiKeyDialogOpen = false,
-            exportOpenedFromSettings = false,
-            testKeyResult = null,
-            isTestingKey = false,
-            refreshModelsStatus = null
-        )
+        _uiState.update {
+            it.copy(
+                isApiKeyDialogOpen = false,
+                exportOpenedFromSettings = false,
+                testKeyResult = null,
+                isTestingKey = false,
+                refreshModelsStatus = null
+            )
+        }
     }
 
     fun onSelectProvider(provider: ModelProvider) {
+        repository.clearSessionModelOverride()
         repository.saveSelectedProvider(provider)
-        val modelForProvider = repository.getSelectedModel(provider)
-        val models = repository.getAvailableModelsForProvider(provider)
+        val modelForProvider = repository.getActiveModel(provider)
+        val defaultForProvider = repository.getDefaultModel(provider)
+        val initialSync = if (provider == ModelProvider.GEMINI) {
+            repository.inspectInitialGeminiCatalogState()
+        } else {
+            null
+        }
+        val models = initialSync?.models ?: repository.getAvailableModelsForProvider(provider)
         val (remaining, total) = repository.getDailyUsage(provider, modelForProvider)
+        val isDefaultMissing = provider == ModelProvider.GEMINI &&
+            repository.isDefaultModelMissingInCatalog(models, provider)
 
-        _uiState.value = _uiState.value.copy(
-            selectedProvider = provider,
-            selectedModel = modelForProvider,
-            availableModels = models,
-            testKeyResult = null,
-            refreshModelsStatus = null,
-            remainingDailyRequests = remaining,
-            totalDailyQuota = total,
-            hasApiKey = repository.isApiKeyConfigured()
-        )
+        _uiState.update { current ->
+            val strings = AppStrings.get(current.appLanguage)
+            current.copy(
+                selectedProvider = provider,
+                selectedModel = modelForProvider,
+                defaultModel = defaultForProvider,
+                isDefaultModelUnavailable = isDefaultMissing,
+                availableModels = models,
+                testKeyResult = null,
+                catalogUiState = initialSync?.catalogState,
+                showSaveUnsavedKeyHint = false,
+                refreshModelsStatus = initialSync?.catalogState?.let { strings.catalogStatusMessage(it, clock.nowMillis()) },
+                remainingDailyRequests = remaining,
+                totalDailyQuota = total,
+                hasApiKey = repository.isApiKeyConfigured()
+            )
+        }
 
-        // If switching to OpenRouter and models list is empty or minimal, initiate a background fetch
         if (provider == ModelProvider.OPENROUTER && models.size <= 2) {
             onRefreshOpenRouterModels()
-        } else if (provider == ModelProvider.GEMINI && models.isEmpty() && repository.getGeminiApiKey().isNotBlank()) {
-            onRefreshGeminiModels()
+        } else if (provider == ModelProvider.GEMINI) {
+            requestGeminiModelRefresh(manual = false)
+        }
+    }
+
+    fun onModelDropdownOpened() {
+        if (_uiState.value.selectedProvider == ModelProvider.GEMINI) {
+            requestGeminiModelRefresh(manual = false)
         }
     }
 
     fun onSelectModel(modelId: String) {
         val provider = _uiState.value.selectedProvider
-        repository.saveSelectedModel(modelId, provider)
+        repository.clearSessionModelOverride()
+        repository.selectUserDefaultModel(modelId, provider)
         val (remaining, total) = repository.getDailyUsage(provider, modelId)
-        _uiState.value = _uiState.value.copy(
-            selectedModel = modelId,
-            remainingDailyRequests = remaining,
-            totalDailyQuota = total
-        )
+        _uiState.update {
+            it.copy(
+                selectedModel = modelId,
+                defaultModel = modelId,
+                isDefaultModelUnavailable = false,
+                remainingDailyRequests = remaining,
+                totalDailyQuota = total
+            )
+        }
     }
 
     fun onGeminiApiKeyInputChange(input: String) {
-        _uiState.value = _uiState.value.copy(
-            apiKeyInput = input,
-            geminiApiKeyInput = input,
-            testKeyResult = null
-        )
+        val trimmedInput = input.trim()
+        val savedKey = repository.getUserEnteredGeminiKey().trim()
+        val effectiveKey = trimmedInput.ifBlank { repository.getGeminiApiKey() }
+        val activeFp = ApiKeyManager.computeKeyFingerprint(effectiveKey)
+
+        _uiState.update { current ->
+            val strings = AppStrings.get(current.appLanguage)
+            val snapshot = apiKeyManager.getCachedGeminiModelsSnapshot(effectiveKey)
+            val updatedCatalogState = if (current.selectedProvider == ModelProvider.GEMINI &&
+                snapshot.validModels.isNotEmpty() &&
+                activeFp.isNotBlank() &&
+                snapshot.apiKeyFingerprint.isNotBlank() &&
+                snapshot.apiKeyFingerprint != activeFp
+            ) {
+                CatalogUiState.CachedFallback(
+                    reason = CatalogFallbackReason.KEY_CHANGED,
+                    cachedAtMillis = snapshot.fetchedAtMillis,
+                    isStale = snapshot.isStale,
+                    keySource = if (trimmedInput.isNotBlank()) KeySource.USER else repository.getGeminiKeyWithSource().second
+                )
+            } else {
+                current.catalogUiState
+            }
+            current.copy(
+                apiKeyInput = input,
+                geminiApiKeyInput = input,
+                testKeyResult = null,
+                showSaveUnsavedKeyHint = if (trimmedInput == savedKey) false else current.showSaveUnsavedKeyHint,
+                catalogUiState = updatedCatalogState,
+                refreshModelsStatus = updatedCatalogState?.let { strings.catalogStatusMessage(it, clock.nowMillis()) }
+            )
+        }
     }
 
     fun onOpenRouterApiKeyInputChange(input: String) {
-        _uiState.value = _uiState.value.copy(
-            openRouterApiKeyInput = input,
-            otherApiKeyInput = input,
-            testKeyResult = null
-        )
+        _uiState.update {
+            it.copy(
+                openRouterApiKeyInput = input,
+                otherApiKeyInput = input,
+                testKeyResult = null
+            )
+        }
     }
 
     fun onOtherApiKeyInputChange(input: String) {
@@ -791,69 +1046,208 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun onRefreshOpenRouterModels() {
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(
-                isRefreshingModels = true,
-                refreshModelsStatus = null
-            )
+            _uiState.update {
+                it.copy(
+                    isRefreshingModels = true,
+                    refreshModelsStatus = null
+                )
+            }
             val key = _uiState.value.openRouterApiKeyInput.ifBlank { repository.getOpenRouterApiKey() }
             val result = repository.refreshOpenRouterModels(key)
             if (result.isSuccess) {
                 val models = result.getOrNull().orEmpty()
                 val currentModel = _uiState.value.selectedModel
                 val updatedModel = if (models.any { it.id == currentModel }) currentModel else models.firstOrNull()?.id ?: "openrouter/free"
-                _uiState.value = _uiState.value.copy(
-                    isRefreshingModels = false,
-                    availableModels = models,
-                    selectedModel = updatedModel,
-                    refreshModelsStatus = "✓ ${models.size} Modelle geladen"
-                )
+                _uiState.update {
+                    it.copy(
+                        isRefreshingModels = false,
+                        availableModels = models,
+                        selectedModel = updatedModel,
+                        refreshModelsStatus = "✓ ${models.size} Modelle geladen"
+                    )
+                }
             } else {
                 val cached = repository.getAvailableModelsForProvider(ModelProvider.OPENROUTER)
-                _uiState.value = _uiState.value.copy(
-                    isRefreshingModels = false,
-                    availableModels = cached,
-                    refreshModelsStatus = "Offline: Lokale Modelle geladen"
-                )
+                _uiState.update {
+                    it.copy(
+                        isRefreshingModels = false,
+                        availableModels = cached,
+                        refreshModelsStatus = "Offline: Lokale Modelle geladen"
+                    )
+                }
             }
         }
     }
 
     /**
-     * Dynamically fetches Gemini models and updates the available list
+     * Live Gemini model catalog discovery with:
+     * - Single-flight deduplication per key fingerprint & cross-key cancellation
+     * - Latest-wins sequence guard
+     * - ConnectivityManager offline short-circuit (B5)
+     * - 30s auto-refresh TTL & 10s -> 30s -> 60s exponential backoff (bypassed by manual Refresh)
      */
-    fun onRefreshGeminiModels() {
-        viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(
-                isRefreshingModels = true,
-                refreshModelsStatus = null
-            )
-            val key = _uiState.value.geminiApiKeyInput.ifBlank { repository.getGeminiApiKey() }
-            val result = repository.refreshGeminiModels(key)
-            if (result.isSuccess) {
-                val models = result.getOrNull().orEmpty()
-                val currentModel = _uiState.value.selectedModel
-                val updatedModel = if (models.any { it.id == currentModel }) {
-                    currentModel
-                } else {
-                    models.firstOrNull()?.id ?: ""
-                }
-                if (updatedModel.isNotBlank() && updatedModel != currentModel) {
-                    repository.saveSelectedModel(updatedModel, ModelProvider.GEMINI)
-                }
-                _uiState.value = _uiState.value.copy(
+    fun requestGeminiModelRefresh(manual: Boolean) {
+        val draftInput = _uiState.value.geminiApiKeyInput.trim()
+        val effectiveKey = draftInput.ifEmpty { repository.getGeminiApiKey().trim() }
+        val keyFp = ApiKeyManager.computeKeyFingerprint(effectiveKey)
+        val now = clock.nowMillis()
+
+        if (effectiveKey.isEmpty()) {
+            geminiRefreshJob?.cancel()
+            latestGeminiRefreshSeq++
+            geminiRefreshInFlightKeyFp = null
+            val initial = repository.inspectInitialGeminiCatalogState()
+            _uiState.update { current ->
+                val strings = AppStrings.get(current.appLanguage)
+                current.copy(
                     isRefreshingModels = false,
-                    availableModels = models,
-                    selectedModel = updatedModel,
-                    refreshModelsStatus = "✓ ${models.size} Modelle geladen"
-                )
-            } else {
-                val cached = repository.getAvailableModelsForProvider(ModelProvider.GEMINI)
-                _uiState.value = _uiState.value.copy(
-                    isRefreshingModels = false,
-                    availableModels = cached,
-                    refreshModelsStatus = if (cached.isNotEmpty()) "Offline: Lokale Modelle geladen" else (result.exceptionOrNull()?.message ?: "Fehler beim Laden der Modelle")
+                    availableModels = initial.models,
+                    catalogUiState = initial.catalogState,
+                    showSaveUnsavedKeyHint = false,
+                    refreshModelsStatus = strings.catalogStatusMessage(initial.catalogState, now)
                 )
             }
+            return
+        }
+
+        val isNetworkOnline = repository.isNetworkAvailable()
+        if (lastAutoFailureWasOffline && isNetworkOnline) {
+            consecutiveAutoFailures = 0
+            nextAutoRetryAtMillis = 0L
+            lastAutoFailureWasOffline = false
+        }
+
+        val activeJob = geminiRefreshJob
+        if (activeJob?.isActive == true) {
+            if (geminiRefreshInFlightKeyFp == keyFp) {
+                // Single-flight: share existing in-flight request for the same key (even on manual double-tap)
+                return
+            } else {
+                // Cross-key exclusivity: cancel superseded request under previous key
+                activeJob.cancel()
+            }
+        }
+
+        if (!manual) {
+            if (lastLiveRefreshAtMillis > 0L &&
+                lastLiveRefreshKeyFp == keyFp &&
+                (now - lastLiveRefreshAtMillis) < AUTO_REFRESH_TTL_MS &&
+                _uiState.value.availableModels.isNotEmpty() &&
+                _uiState.value.catalogUiState is CatalogUiState.Fresh
+            ) {
+                return
+            }
+
+            if (!isNetworkOnline) {
+                lastAutoFailureWasOffline = true
+                val offlineSnapshot = repository.inspectInitialGeminiCatalogState(draftInput.ifEmpty { null })
+                val resolvedOfflineState = when (offlineSnapshot.catalogState) {
+                    is CatalogUiState.CorruptCache -> CatalogUiState.CorruptCache
+                    is CatalogUiState.CachedFallback -> offlineSnapshot.catalogState
+                    else -> CatalogUiState.Offline
+                }
+                _uiState.update { current ->
+                    val strings = AppStrings.get(current.appLanguage)
+                    current.copy(
+                        isRefreshingModels = false,
+                        availableModels = offlineSnapshot.models,
+                        catalogUiState = resolvedOfflineState,
+                        refreshModelsStatus = strings.catalogStatusMessage(resolvedOfflineState, now)
+                    )
+                }
+                return
+            }
+
+            if (lastAutoFailureKeyFp == keyFp && consecutiveAutoFailures > 0 && now < nextAutoRetryAtMillis) {
+                return
+            }
+        }
+
+        val requestSeq = ++latestGeminiRefreshSeq
+        geminiRefreshInFlightKeyFp = keyFp
+
+        _uiState.update { current ->
+            val strings = AppStrings.get(current.appLanguage)
+            current.copy(
+                isRefreshingModels = true,
+                catalogUiState = CatalogUiState.Loading,
+                refreshModelsStatus = strings.loadingModelsStatus
+            )
+        }
+
+        geminiRefreshJob = viewModelScope.launch {
+            try {
+                val syncResult = repository.refreshGeminiModelsWithState(
+                    apiKeyOverride = draftInput.ifEmpty { null }
+                )
+                if (requestSeq != latestGeminiRefreshSeq) return@launch
+
+                val completionNow = clock.nowMillis()
+                if (syncResult.isFromLiveServer && syncResult.catalogState is CatalogUiState.Fresh) {
+                    lastLiveRefreshAtMillis = completionNow
+                    lastLiveRefreshKeyFp = keyFp
+                    consecutiveAutoFailures = 0
+                    nextAutoRetryAtMillis = 0L
+                    lastAutoFailureKeyFp = ""
+                    lastAutoFailureWasOffline = false
+                } else if (!syncResult.isFromLiveServer && !manual) {
+                    val failureIdx = consecutiveAutoFailures.coerceAtMost(AUTO_BACKOFF_SCHEDULE_MS.lastIndex)
+                    val backoffMs = AUTO_BACKOFF_SCHEDULE_MS[failureIdx]
+                    consecutiveAutoFailures++
+                    lastAutoFailureKeyFp = keyFp
+                    nextAutoRetryAtMillis = completionNow + backoffMs
+                    lastAutoFailureWasOffline = syncResult.catalogState is CatalogUiState.Offline ||
+                        (syncResult.catalogState as? CatalogUiState.CachedFallback)?.reason == CatalogFallbackReason.OFFLINE
+                }
+
+                _uiState.update { current ->
+                    val nextModel = syncResult.repairedSelectedModel ?: current.selectedModel
+                    val nextDefault = repository.getDefaultModel(ModelProvider.GEMINI).ifBlank { current.defaultModel }
+                    val defaultMissing = repository.isDefaultModelMissingInCatalog(syncResult.models, ModelProvider.GEMINI)
+                    val (remaining, total) = repository.getDailyUsage(ModelProvider.GEMINI, nextModel)
+                    val strings = AppStrings.get(current.appLanguage)
+                    current.copy(
+                        isRefreshingModels = false,
+                        availableModels = syncResult.models,
+                        selectedModel = nextModel,
+                        defaultModel = nextDefault,
+                        isDefaultModelUnavailable = defaultMissing,
+                        catalogUiState = syncResult.catalogState,
+                        showSaveUnsavedKeyHint = syncResult.showSaveKeyHint,
+                        refreshModelsStatus = strings.catalogStatusMessage(syncResult.catalogState, completionNow),
+                        remainingDailyRequests = remaining,
+                        totalDailyQuota = total
+                    )
+                }
+            } finally {
+                if (requestSeq == latestGeminiRefreshSeq) {
+                    geminiRefreshInFlightKeyFp = null
+                }
+            }
+        }
+    }
+
+    /**
+     * Manual Gemini catalog refresh triggered from inside the model dropdown.
+     * Bypasses auto TTL and backoff while preserving single-flight concurrency.
+     */
+    fun onRefreshGeminiModels() {
+        requestGeminiModelRefresh(manual = true)
+    }
+
+    fun onDismissFailoverNotice() {
+        _uiState.update { it.copy(failoverNotice = null) }
+    }
+
+    fun onDismissGenerationError() {
+        _uiState.update { it.copy(generationErrorState = null, errorMessage = null) }
+    }
+
+    fun onRetryLastSearch() {
+        val lastQuery = _uiState.value.searchQuery
+        _uiState.update { it.copy(generationErrorState = null, errorMessage = null) }
+        if (lastQuery.isNotBlank()) {
+            onSearch(lastQuery)
         }
     }
 
@@ -868,14 +1262,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         if (keyToTest.isEmpty()) {
-            _uiState.value = _uiState.value.copy(
-                testKeyResult = Pair(false, "Bitte ${provider.displayName}-Key eingeben")
-            )
+            _uiState.update {
+                it.copy(
+                    testKeyResult = Pair(false, "Bitte ${provider.displayName}-Key eingeben")
+                )
+            }
             return
         }
 
         viewModelScope.launch {
-            _uiState.value = _uiState.value.copy(isTestingKey = true, testKeyResult = null)
+            _uiState.update { it.copy(isTestingKey = true, testKeyResult = null) }
             val result = repository.testApiKey(provider, keyToTest, _uiState.value.selectedModel)
             val isSuccess = result.isSuccess
             val message = if (isSuccess) {
@@ -883,13 +1279,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 result.exceptionOrNull()?.message ?: "Verbindung fehlgeschlagen"
             }
-            _uiState.value = _uiState.value.copy(
-                isTestingKey = false,
-                testKeyResult = Pair(isSuccess, message)
-            )
+            _uiState.update {
+                it.copy(
+                    isTestingKey = false,
+                    testKeyResult = Pair(isSuccess, message)
+                )
+            }
             if (isSuccess) {
                 when (provider) {
-                    ModelProvider.GEMINI -> onRefreshGeminiModels()
+                    ModelProvider.GEMINI -> requestGeminiModelRefresh(manual = true)
                     ModelProvider.OPENROUTER -> onRefreshOpenRouterModels()
                 }
             }
@@ -899,6 +1297,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun onSaveApiKey() {
         val geminiKey = _uiState.value.geminiApiKeyInput.trim()
         val openRouterKey = _uiState.value.openRouterApiKeyInput.trim()
+        val providerNow = _uiState.value.selectedProvider
+        val selectedModelNow = _uiState.value.selectedModel
+        val defaultModelNow = _uiState.value.defaultModel.ifBlank { selectedModelNow }
+        repository.clearSessionModelOverride()
 
         if (geminiKey.isNotEmpty()) {
             repository.saveGeminiApiKey(geminiKey)
@@ -912,12 +1314,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repository.clearOpenRouterApiKey()
         }
 
+        if (defaultModelNow.isNotBlank() && !defaultModelNow.equals(repository.getDefaultModel(providerNow), ignoreCase = true)) {
+            repository.selectUserDefaultModel(defaultModelNow, providerNow)
+        }
+        if (selectedModelNow.isNotBlank() && !selectedModelNow.equals(defaultModelNow, ignoreCase = true)) {
+            repository.saveActiveWorkingModel(selectedModelNow, providerNow)
+        }
+
         val isConfigured = repository.isApiKeyConfigured()
-        _uiState.value = _uiState.value.copy(
-            hasApiKey = isConfigured,
-            isApiKeyDialogOpen = false,
-            errorMessage = if (isConfigured) null else _uiState.value.errorMessage
-        )
+        _uiState.update {
+            it.copy(
+                hasApiKey = isConfigured,
+                isApiKeyDialogOpen = false,
+                showSaveUnsavedKeyHint = false,
+                errorMessage = if (isConfigured) null else it.errorMessage,
+                generationErrorState = if (isConfigured && it.generationErrorState is GenerationErrorState.MissingKey) null else it.generationErrorState
+            )
+        }
 
         val currentSettings = _uiState.value.activeNotebook?.settings
         if (currentSettings != null) {
@@ -925,39 +1338,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 currentSettings.copy(
                     customApiKey = geminiKey,
                     openRouterApiKey = openRouterKey,
-                    selectedProvider = _uiState.value.selectedProvider.name,
-                    selectedModel = _uiState.value.selectedModel
+                    selectedProvider = providerNow.name,
+                    selectedModel = defaultModelNow
                 )
             )
         }
 
-        if (geminiKey.isNotEmpty() && repository.getSelectedProvider() == ModelProvider.GEMINI) {
-            onRefreshGeminiModels()
+        if (repository.getSelectedProvider() == ModelProvider.GEMINI && repository.getGeminiApiKey().isNotBlank()) {
+            requestGeminiModelRefresh(manual = false)
         }
     }
 
     fun onClearApiKey() {
+        repository.clearSessionModelOverride()
         val provider = _uiState.value.selectedProvider
         when (provider) {
             ModelProvider.GEMINI -> {
                 repository.clearGeminiApiKey()
-                _uiState.value = _uiState.value.copy(
-                    geminiApiKeyInput = "",
-                    apiKeyInput = ""
-                )
+                val postClearState = repository.inspectInitialGeminiCatalogState()
+                _uiState.update { current ->
+                    val strings = AppStrings.get(current.appLanguage)
+                    current.copy(
+                        geminiApiKeyInput = "",
+                        apiKeyInput = "",
+                        showSaveUnsavedKeyHint = false,
+                        availableModels = postClearState.models,
+                        catalogUiState = postClearState.catalogState,
+                        refreshModelsStatus = strings.catalogStatusMessage(postClearState.catalogState, clock.nowMillis())
+                    )
+                }
             }
             ModelProvider.OPENROUTER -> {
                 repository.clearOpenRouterApiKey()
-                _uiState.value = _uiState.value.copy(
-                    openRouterApiKeyInput = "",
-                    otherApiKeyInput = ""
-                )
+                _uiState.update {
+                    it.copy(
+                        openRouterApiKeyInput = "",
+                        otherApiKeyInput = ""
+                    )
+                }
             }
         }
-        _uiState.value = _uiState.value.copy(
-            hasApiKey = repository.isApiKeyConfigured(),
-            testKeyResult = null
-        )
+        _uiState.update {
+            it.copy(
+                hasApiKey = repository.isApiKeyConfigured(),
+                testKeyResult = null
+            )
+        }
     }
 
     fun onSelectTab(tabIndex: Int) {
@@ -1464,6 +1890,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // ==============================================================
 
     private suspend fun activateNotebookInternal(notebookId: String, closeCreateDialog: Boolean = false) {
+        repository.clearSessionModelOverride()
         notebookRepository.setActiveNotebookId(notebookId)
         val updatedAll = notebookRepository.listAllNotebooks()
         val newActive = notebookRepository.getActiveNotebook()
@@ -1498,7 +1925,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val effectiveGeminiKey = settings.customApiKey.ifBlank { repository.getUserEnteredGeminiKey() }
         val effectiveOpenRouterKey = settings.openRouterApiKey.ifBlank { repository.getOpenRouterApiKey() }
-        val effectiveModel = settings.selectedModel.ifBlank { repository.getSelectedModel(provider) }
+        val effectiveModel = settings.selectedModel.ifBlank { repository.getActiveModel(provider) }
+        val effectiveDefaultModel = repository.getDefaultModel(provider).ifBlank { effectiveModel }
+        val modelsForProvider = repository.getAvailableModelsForProvider(provider)
+        val isDefaultMissing = provider == ModelProvider.GEMINI &&
+            repository.isDefaultModelMissingInCatalog(modelsForProvider, provider)
         val isConfigured = settings.customApiKey.isNotBlank() ||
             settings.openRouterApiKey.isNotBlank() ||
             repository.isApiKeyConfigured()
@@ -1519,7 +1950,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 translationLanguage = effectiveTranslationLanguage,
                 selectedProvider = provider,
                 selectedModel = effectiveModel,
-                availableModels = repository.getAvailableModelsForProvider(provider),
+                defaultModel = effectiveDefaultModel,
+                isDefaultModelUnavailable = isDefaultMissing,
+                availableModels = modelsForProvider,
                 hasApiKey = isConfigured,
                 isStartupSettingsLoaded = true,
                 remainingDailyRequests = remaining,
@@ -1827,7 +2260,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
                 val provider = ModelProvider.fromId(settings.selectedProvider)
                 repository.saveSelectedProvider(provider)
-                val effectiveModel = settings.selectedModel.ifBlank { repository.getSelectedModel(provider) }
+                val effectiveModel = settings.selectedModel.ifBlank { repository.getActiveModel(provider) }
+                val effectiveDefaultModel = repository.getDefaultModel(provider).ifBlank { effectiveModel }
+                val modelsForProvider = repository.getAvailableModelsForProvider(provider)
+                val isDefaultMissing = provider == ModelProvider.GEMINI &&
+                    repository.isDefaultModelMissingInCatalog(modelsForProvider, provider)
                 val effectiveGeminiKey = settings.customApiKey.ifBlank { repository.getUserEnteredGeminiKey() }
                 val effectiveOpenRouterKey = settings.openRouterApiKey.ifBlank { repository.getOpenRouterApiKey() }
                 val isConfigured = settings.customApiKey.isNotBlank() ||
@@ -1844,7 +2281,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         appLanguage = effectiveLanguage,
                         selectedProvider = provider,
                         selectedModel = effectiveModel,
-                        availableModels = repository.getAvailableModelsForProvider(provider),
+                        defaultModel = effectiveDefaultModel,
+                        isDefaultModelUnavailable = isDefaultMissing,
+                        availableModels = modelsForProvider,
                         hasApiKey = isConfigured,
                         remainingDailyRequests = remaining,
                         totalDailyQuota = total,
@@ -2235,6 +2674,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val updated = currentSettings.copy(translationLanguage = cleanCode)
             saveActiveNotebookSettings(updated)
         }
+    }
+
+    fun onVoiceSearchLanguageSelected(languageCode: String) {
+        val cleanCode = ThemePreferences.normalizeVoiceSearchLanguage(languageCode)
+        themePreferences.saveVoiceSearchLanguage(cleanCode)
+        _uiState.update { it.copy(voiceSearchLanguage = cleanCode) }
     }
 
     fun saveActiveNotebookSettings(settings: NotebookSettings) {

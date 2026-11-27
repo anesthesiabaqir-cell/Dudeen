@@ -70,6 +70,11 @@ class SettingsStrings(
     val translationLanguageEnglish: String,
     val translationLanguageArabic: String,
 
+    // Voice Search Language Section
+    val voiceSearchLanguageSectionTitle: String,
+    val voiceSearchLanguageGerman: String,
+    val voiceSearchLanguageEnglish: String,
+
     // Application Settings (ApiKeyDialog)
     val settingsTitle: String,
     val aiSettingsSubtitle: String,
@@ -539,6 +544,308 @@ class SettingsStrings(
         AppLanguage.AR -> "افتراضي"
         AppLanguage.DE -> "Standard"
     }
+
+    // ------------------------------------------------------------------
+    // Live Gemini Model Discovery & Dual Failure-Domain Localization (v48)
+    // ------------------------------------------------------------------
+
+    val unsavedKeySaveHint: String get() = when (language) {
+        AppLanguage.EN -> "Using entered key for preview — tap Confirm to save."
+        AppLanguage.AR -> "يتم استخدام المفتاح المُدخل للمعاينة — اضغط تأكيد لحفظه."
+        AppLanguage.DE -> "Vorschau mit eingegebenem Schlüssel — zum Speichern Bestätigen tippen."
+    }
+
+    val refreshModelsTooltip: String get() = when (language) {
+        AppLanguage.EN -> "Refresh live models"
+        AppLanguage.AR -> "تحديث النماذج المباشر"
+        AppLanguage.DE -> "Live-Modelle aktualisieren"
+    }
+
+    val retryActionLabel: String get() = when (language) {
+        AppLanguage.EN -> "Retry"
+        AppLanguage.AR -> "إعادة المحاولة"
+        AppLanguage.DE -> "Erneut"
+    }
+
+    val detailsToggleShow: String get() = when (language) {
+        AppLanguage.EN -> "Tap for details"
+        AppLanguage.AR -> "عرض التفاصيل"
+        AppLanguage.DE -> "Details anzeigen"
+    }
+
+    val detailsToggleHide: String get() = when (language) {
+        AppLanguage.EN -> "Hide details"
+        AppLanguage.AR -> "إخفاء التفاصيل"
+        AppLanguage.DE -> "Details ausblenden"
+    }
+
+    val copyDiagnosticsLabel: String get() = when (language) {
+        AppLanguage.EN -> "Copy diagnostics"
+        AppLanguage.AR -> "نسخ التشخيص"
+        AppLanguage.DE -> "Diagnose kopieren"
+    }
+
+    val diagnosticsCopiedLabel: String get() = when (language) {
+        AppLanguage.EN -> "Diagnostics copied"
+        AppLanguage.AR -> "تم نسخ التشخيص"
+        AppLanguage.DE -> "Diagnose kopiert"
+    }
+
+    val aliasBadgeLabel: String get() = when (language) {
+        AppLanguage.EN -> "Alias"
+        AppLanguage.AR -> "مستعار"
+        AppLanguage.DE -> "Alias"
+    }
+
+    val previewBadgeLabel: String get() = when (language) {
+        AppLanguage.EN -> "Preview"
+        AppLanguage.AR -> "معاينة"
+        AppLanguage.DE -> "Vorschau"
+    }
+
+    val defaultBadgeLabel: String get() = when (language) {
+        AppLanguage.EN -> "Default"
+        AppLanguage.AR -> "افتراضي"
+        AppLanguage.DE -> "Standard"
+    }
+
+    val defaultModelUnavailableNotice: String get() = when (language) {
+        AppLanguage.EN -> "Default model unavailable — using active working model."
+        AppLanguage.AR -> "النموذج الافتراضي غير متاح حالياً — يتم استخدام النموذج النشط."
+        AppLanguage.DE -> "Standardmodell nicht verfügbar — aktives Modell wird verwendet."
+    }
+
+    fun failoverSwitchMessage(activeModel: String, requestedModel: String): String = when (language) {
+        AppLanguage.EN -> "Automatically switched to $activeModel"
+        AppLanguage.AR -> "تم التبديل تلقائياً إلى $activeModel"
+        AppLanguage.DE -> "Automatisch zu $activeModel gewechselt"
+    }
+
+    fun keySourceDisplayName(keySource: com.example.data.KeySource): String = when (keySource) {
+        com.example.data.KeySource.BUILT_IN -> when (language) {
+            AppLanguage.EN -> "the built-in Gemini key"
+            AppLanguage.AR -> "مفتاح Gemini المدمج"
+            AppLanguage.DE -> "der integrierte Gemini-Schlüssel"
+        }
+        com.example.data.KeySource.USER -> when (language) {
+            AppLanguage.EN -> "your Gemini API key"
+            AppLanguage.AR -> "مفتاح Gemini الخاص بك"
+            AppLanguage.DE -> "Ihr Gemini-API-Schlüssel"
+        }
+        com.example.data.KeySource.NONE -> when (language) {
+            AppLanguage.EN -> "a Gemini API key"
+            AppLanguage.AR -> "مفتاح Gemini API"
+            AppLanguage.DE -> "ein Gemini-API-Schlüssel"
+        }
+    }
+
+    fun formatCatalogAge(timestampMillis: Long, nowMillis: Long): String {
+        if (timestampMillis <= 0L) {
+            return when (language) {
+                AppLanguage.EN -> "unknown time"
+                AppLanguage.AR -> "وقت غير معروف"
+                AppLanguage.DE -> "unbekannt"
+            }
+        }
+        val elapsedMinutes = ((nowMillis - timestampMillis).coerceAtLeast(0L)) / 60_000L
+        return when {
+            elapsedMinutes < 1L -> when (language) {
+                AppLanguage.EN -> "just now"
+                AppLanguage.AR -> "الآن"
+                AppLanguage.DE -> "gerade eben"
+            }
+            elapsedMinutes < 60L -> when (language) {
+                AppLanguage.EN -> "${elapsedMinutes}m ago"
+                AppLanguage.AR -> "منذ $elapsedMinutes د"
+                AppLanguage.DE -> "vor $elapsedMinutes Min."
+            }
+            elapsedMinutes < 24L * 60L -> {
+                val hours = elapsedMinutes / 60L
+                when (language) {
+                    AppLanguage.EN -> "${hours}h ago"
+                    AppLanguage.AR -> "منذ $hours س"
+                    AppLanguage.DE -> "vor $hours Std."
+                }
+            }
+            else -> {
+                val days = elapsedMinutes / (24L * 60L)
+                when (language) {
+                    AppLanguage.EN -> "${days}d ago"
+                    AppLanguage.AR -> "منذ $days ي"
+                    AppLanguage.DE -> "vor $days T."
+                }
+            }
+        }
+    }
+
+    fun catalogStatusMessage(
+        state: com.example.data.CatalogUiState,
+        nowMillis: Long = System.currentTimeMillis()
+    ): String = when (state) {
+        is com.example.data.CatalogUiState.Loading -> loadingModelsStatus
+
+        is com.example.data.CatalogUiState.Fresh -> {
+            val age = formatCatalogAge(state.fetchedAtMillis, nowMillis)
+            when (language) {
+                AppLanguage.EN -> "${state.count} live models • Updated $age"
+                AppLanguage.AR -> "${state.count} نموذجاً متاحاً • التحديث: $age"
+                AppLanguage.DE -> "${state.count} Live-Modelle • Aktualisiert $age"
+            }
+        }
+
+        is com.example.data.CatalogUiState.CachedFallback -> {
+            val age = formatCatalogAge(state.cachedAtMillis, nowMillis)
+            val staleTag = if (state.isStale) {
+                when (language) {
+                    AppLanguage.EN -> " (Stale cache)"
+                    AppLanguage.AR -> " (قائمة قديمة)"
+                    AppLanguage.DE -> " (Veraltet)"
+                }
+            } else ""
+            when (state.reason) {
+                com.example.data.CatalogFallbackReason.KEY_CHANGED -> when (language) {
+                    AppLanguage.EN -> "API key changed — showing previously saved list ($age) until refreshed."
+                    AppLanguage.AR -> "تم تغيير مفتاح API — يتم عرض القائمة المحفوظة مسبقاً ($age) حتى يتم التحديث."
+                    AppLanguage.DE -> "API-Schlüssel geändert — zeige zuvor gespeicherte Liste ($age) bis zur Aktualisierung."
+                }
+                com.example.data.CatalogFallbackReason.OFFLINE -> when (language) {
+                    AppLanguage.EN -> "Offline — showing saved list ($age)$staleTag. Text generation requires an internet connection."
+                    AppLanguage.AR -> "غير متصل — يتم عرض القائمة المحفوظة ($age)$staleTag. توليد النصوص يتطلب اتصالاً بالإنترنت."
+                    AppLanguage.DE -> "Offline — gespeicherte Liste ($age)$staleTag. Textgenerierung erfordert eine Internetverbindung."
+                }
+                com.example.data.CatalogFallbackReason.AUTH_ERROR -> {
+                    val keyDesc = keySourceDisplayName(state.keySource)
+                    when (language) {
+                        AppLanguage.EN -> "Key rejected ($keyDesc) — showing saved list ($age)$staleTag. Update key to generate text."
+                        AppLanguage.AR -> "تم رفض المفتاح ($keyDesc) — يتم عرض القائمة المحفوظة ($age)$staleTag. حدّث المفتاح لتوليد النصوص."
+                        AppLanguage.DE -> "Schlüssel abgelehnt ($keyDesc) — gespeicherte Liste ($age)$staleTag. Gültigen Schlüssel für Textgenerierung eingeben."
+                    }
+                }
+                com.example.data.CatalogFallbackReason.MISSING_KEY -> when (language) {
+                    AppLanguage.EN -> "No API key configured — showing saved list ($age)$staleTag. Text generation requires a key and connection."
+                    AppLanguage.AR -> "لا يوجد مفتاح API — يتم عرض القائمة المحفوظة ($age)$staleTag. توليد النصوص يتطلب مفتاحاً واتصالاً."
+                    AppLanguage.DE -> "Kein API-Schlüssel — gespeicherte Liste ($age)$staleTag. Textgenerierung erfordert Schlüssel und Verbindung."
+                }
+                com.example.data.CatalogFallbackReason.SERVER_ERROR -> when (language) {
+                    AppLanguage.EN -> "Google server error — showing saved list ($age)$staleTag. Text generation requires an active connection."
+                    AppLanguage.AR -> "خطأ في خادم Google — يتم عرض القائمة المحفوظة ($age)$staleTag. توليد النصوص يتطلب اتصالاً نشطاً."
+                    AppLanguage.DE -> "Google-Serverfehler — gespeicherte Liste ($age)$staleTag. Textgenerierung erfordert eine aktive Verbindung."
+                }
+                com.example.data.CatalogFallbackReason.EMPTY_COMPATIBLE -> when (language) {
+                    AppLanguage.EN -> "No compatible text models returned by Google — showing your last saved list."
+                    AppLanguage.AR -> "لم يُرجع Google نماذج نصوص متوافقة — يتم عرض آخر قائمة محفوظة."
+                    AppLanguage.DE -> "Keine kompatiblen Textmodelle von Google zurückgegeben — zeige zuletzt gespeicherte Liste."
+                }
+            }
+        }
+
+        is com.example.data.CatalogUiState.MissingKey -> when (language) {
+            AppLanguage.EN -> "Add a Gemini API key to load live models."
+            AppLanguage.AR -> "أضف مفتاح Gemini API لجلب النماذج المتاحة مباشرة."
+            AppLanguage.DE -> "Fügen Sie einen Gemini-API-Schlüssel hinzu, um Live-Modelle zu laden."
+        }
+
+        is com.example.data.CatalogUiState.AuthError -> {
+            val keyDesc = keySourceDisplayName(state.keySource)
+            when (language) {
+                AppLanguage.EN -> "Authentication failed (401/403): $keyDesc was rejected."
+                AppLanguage.AR -> "فشلت المصادقة (401/403): تم رفض $keyDesc."
+                AppLanguage.DE -> "Authentifizierung fehlgeschlagen (401/403): $keyDesc wurde abgelehnt."
+            }
+        }
+
+        is com.example.data.CatalogUiState.Offline -> when (language) {
+            AppLanguage.EN -> "Offline — connect to the internet to load live Gemini models. Text generation requires a connection."
+            AppLanguage.AR -> "غير متصل — اتصل بالإنترنت لجلب نماذج Gemini المتاحة. توليد النصوص يتطلب اتصالاً بالإنترنت."
+            AppLanguage.DE -> "Offline — Internetverbindung herstellen, um Live-Modelle zu laden. Textgenerierung erfordert eine Verbindung."
+        }
+
+        is com.example.data.CatalogUiState.ServerError -> {
+            val codeSuffix = state.statusCode?.let { " ($it)" }.orEmpty()
+            when (language) {
+                AppLanguage.EN -> "Google server error$codeSuffix — tap Refresh to try again."
+                AppLanguage.AR -> "خطأ في خادم Google$codeSuffix — اضغط تحديث للمحاولة مجدداً."
+                AppLanguage.DE -> "Google-Serverfehler$codeSuffix — tippen Sie auf Aktualisieren."
+            }
+        }
+
+        is com.example.data.CatalogUiState.EmptyCompatible -> if (state.hasPreviousCache) {
+            when (language) {
+                AppLanguage.EN -> "No compatible text models returned by Google — showing your last saved list."
+                AppLanguage.AR -> "لم يُرجع Google نماذج نصوص متوافقة — يتم عرض آخر قائمة محفوظة."
+                AppLanguage.DE -> "Keine kompatiblen Textmodelle von Google zurückgegeben — zeige zuletzt gespeicherte Liste."
+            }
+        } else {
+            when (language) {
+                AppLanguage.EN -> "No models available — connect or add a key."
+                AppLanguage.AR -> "لا توجد نماذج متاحة — اتصل بالإنترنت أو أضف مفتاحاً."
+                AppLanguage.DE -> "Keine Modelle verfügbar — Verbindung herstellen oder Schlüssel hinzufügen."
+            }
+        }
+
+        is com.example.data.CatalogUiState.CorruptCache -> when (language) {
+            AppLanguage.EN -> "Saved model cache was corrupted and cleared. Refresh to fetch live models."
+            AppLanguage.AR -> "تلفَت ذاكرة النماذج المحفوظة وتم مسحها. حدّث القائمة لجلب النماذج الحية."
+            AppLanguage.DE -> "Gespeicherter Modell-Cache war beschädigt und wurde gelöscht. Bitte aktualisieren."
+        }
+    }
+
+    fun generationErrorMessage(state: com.example.data.GenerationErrorState): String = when (state) {
+        is com.example.data.GenerationErrorState.MissingKey -> when (language) {
+            AppLanguage.EN -> "No API key configured."
+            AppLanguage.AR -> "لم يتم إعداد مفتاح API."
+            AppLanguage.DE -> "Kein API-Schlüssel eingerichtet."
+        }
+
+        is com.example.data.GenerationErrorState.Offline,
+        is com.example.data.GenerationErrorState.Timeout -> when (language) {
+            AppLanguage.EN -> "Unable to reach Google. Check your connection."
+            AppLanguage.AR -> "تعذر الاتصال بـ Google. تحقق من الإنترنت."
+            AppLanguage.DE -> "Keine Verbindung zu Google. Prüfe dein Internet."
+        }
+
+        is com.example.data.GenerationErrorState.AuthError -> {
+            val keyDesc = keySourceDisplayName(state.keySource)
+            when (language) {
+                AppLanguage.EN -> "API key rejected ($keyDesc). Update key in Settings."
+                AppLanguage.AR -> "تم رفض مفتاح API ($keyDesc). يرجى تحديث المفتاح في الإعدادات."
+                AppLanguage.DE -> "API-Schlüssel abgelehnt ($keyDesc). Bitte in den Einstellungen prüfen."
+            }
+        }
+
+        is com.example.data.GenerationErrorState.SafetyBlocked -> when (language) {
+            AppLanguage.EN -> "Response was blocked by safety filters."
+            AppLanguage.AR -> "تم حظر الرد بواسطة فلاتر الأمان."
+            AppLanguage.DE -> "Antwort wurde durch Sicherheitsfilter blockiert."
+        }
+
+        is com.example.data.GenerationErrorState.QuotaExceeded -> when (language) {
+            AppLanguage.EN -> "Rate limit reached. Please wait a moment and try again."
+            AppLanguage.AR -> "تم بلوغ حد الطلبات مؤقتاً. يرجى المحاولة بعد قليل."
+            AppLanguage.DE -> "Anfragelimit vorübergehend erreicht. Bitte kurz warten."
+        }
+
+        is com.example.data.GenerationErrorState.ServerOverloaded -> when (language) {
+            AppLanguage.EN -> "Google servers are temporarily experiencing high demand. All available models were tried — please try again shortly."
+            AppLanguage.AR -> "خادم Google مزدحم مؤقتاً. تمت تجربة جميع النماذج المتاحة، يرجى المحاولة بعد قليل."
+            AppLanguage.DE -> "Google-Server vorübergehend überlastet. Alle verfügbaren Modelle wurden getestet – bitte später erneut versuchen."
+        }
+
+        is com.example.data.GenerationErrorState.FormatRejected -> when (language) {
+            AppLanguage.EN -> "Request format rejected by Gemini. Check details or choose another model."
+            AppLanguage.AR -> "تم رفض صيغة الطلب من Gemini. تحقق من التفاصيل أو اختر نموذجاً آخر."
+            AppLanguage.DE -> "Anfrageformat abgelehnt. Details prüfen oder ein anderes Modell wählen."
+        }
+
+        is com.example.data.GenerationErrorState.ModelNotFound,
+        is com.example.data.GenerationErrorState.BadRequest,
+        is com.example.data.GenerationErrorState.ServerError,
+        is com.example.data.GenerationErrorState.AllCandidatesFailed -> when (language) {
+            AppLanguage.EN -> "Generation failed. Please try again."
+            AppLanguage.AR -> "فشل التوليد. يرجى المحاولة مرة أخرى."
+            AppLanguage.DE -> "Generierung fehlgeschlagen. Bitte erneut versuchen."
+        }
+    }
 }
 
 /**
@@ -570,6 +877,10 @@ object AppStrings {
         translationLanguageSectionTitle = "Übersetzungssprache",
         translationLanguageEnglish = "Englisch",
         translationLanguageArabic = "Arabisch",
+
+        voiceSearchLanguageSectionTitle = "Sprachsuche-Sprache",
+        voiceSearchLanguageGerman = "Deutsch",
+        voiceSearchLanguageEnglish = "Englisch",
 
         settingsTitle = "KI-Einstellungen",
         aiSettingsSubtitle = "KI-Modelle, Sprache & API-Schlüssel",
@@ -832,6 +1143,10 @@ object AppStrings {
         translationLanguageEnglish = "English",
         translationLanguageArabic = "Arabic",
 
+        voiceSearchLanguageSectionTitle = "Voice Search Language",
+        voiceSearchLanguageGerman = "German",
+        voiceSearchLanguageEnglish = "English",
+
         settingsTitle = "AI Settings",
         aiSettingsSubtitle = "AI models, language & API keys",
         settingsBackDesc = "Back to main screen",
@@ -1092,6 +1407,10 @@ object AppStrings {
         translationLanguageSectionTitle = "لغة الترجمة",
         translationLanguageEnglish = "الإنجليزية",
         translationLanguageArabic = "العربية",
+
+        voiceSearchLanguageSectionTitle = "لغة البحث الصوتي",
+        voiceSearchLanguageGerman = "الألمانية",
+        voiceSearchLanguageEnglish = "الإنجليزية",
 
         settingsTitle = "إعدادات الذكاء",
         aiSettingsSubtitle = "نماذج الذكاء واللغة والمفاتيح",

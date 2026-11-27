@@ -2681,6 +2681,15 @@ class ThemePreferences(context: Context) {
         private const val KEY_THEME_MODE = "theme_mode"
         private const val KEY_APP_LANGUAGE = "app_language"
         private const val KEY_TRANSLATION_LANGUAGE = "translation_language"
+        private const val KEY_VOICE_SEARCH_LANGUAGE = "voice_search_language"
+
+        fun normalizeVoiceSearchLanguage(languageCode: String?): String {
+            return if (languageCode?.trim()?.lowercase()?.startsWith("en") == true) {
+                "en"
+            } else {
+                "de"
+            }
+        }
     }
 
     fun getSelectedTheme(): AppThemePackage {
@@ -2714,5 +2723,15 @@ class ThemePreferences(context: Context) {
 
     fun saveTranslationLanguage(languageCode: String) {
         prefs.edit().putString(KEY_TRANSLATION_LANGUAGE, languageCode).apply()
+    }
+
+    fun getVoiceSearchLanguage(): String {
+        return normalizeVoiceSearchLanguage(prefs.getString(KEY_VOICE_SEARCH_LANGUAGE, "de"))
+    }
+
+    fun saveVoiceSearchLanguage(languageCode: String) {
+        prefs.edit()
+            .putString(KEY_VOICE_SEARCH_LANGUAGE, normalizeVoiceSearchLanguage(languageCode))
+            .apply()
     }
 }

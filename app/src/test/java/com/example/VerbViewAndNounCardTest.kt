@@ -65,7 +65,10 @@ class VerbViewAndNounCardTest {
 
         // 2. Partizip row has Partizip I and Partizip II
         composeTestRule.onNodeWithTag("verb_partizip_row").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Partizip I: schließend · Partizip II: geschlossen").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Partizip I: ").assertIsDisplayed()
+        composeTestRule.onNodeWithText("schließend").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Partizip II: ").assertIsDisplayed()
+        composeTestRule.onNodeWithText("geschlossen").assertIsDisplayed()
 
         // 3. Translation row has Eng.: prefix
         composeTestRule.onNodeWithTag("verb_translation_row").assertIsDisplayed()

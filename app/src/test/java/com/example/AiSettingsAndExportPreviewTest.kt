@@ -137,6 +137,8 @@ class AiSettingsAndExportPreviewTest {
         var testedCount = 0
         var savedCount = 0
         var dismissedCount = 0
+        var dropdownOpenedCount = 0
+        var refreshGeminiCount = 0
 
         val sampleModels = listOf(
             AiModelInfo(
@@ -144,8 +146,8 @@ class AiSettingsAndExportPreviewTest {
                 name = "Gemini 2.5 Flash",
                 provider = ModelProvider.GEMINI,
                 isFreeTier = true,
-                tier = "Free",
-                functionalDescription = "Schnelles Standardmodell"
+                tier = "Flash",
+                functionalDescription = ""
             ),
             AiModelInfo(
                 id = "gemini-2.5-pro",
@@ -153,7 +155,7 @@ class AiSettingsAndExportPreviewTest {
                 provider = ModelProvider.GEMINI,
                 isFreeTier = false,
                 tier = "Pro",
-                functionalDescription = "Tiefgehende Analyse"
+                functionalDescription = ""
             ),
             AiModelInfo(
                 id = "openrouter/free",
@@ -185,6 +187,8 @@ class AiSettingsAndExportPreviewTest {
                     onGeminiKeyChange = { geminiKey = it },
                     onOpenRouterKeyChange = { openRouterKey = it },
                     onSelectModel = { selectedModel = it },
+                    onModelDropdownOpened = { dropdownOpenedCount++ },
+                    onRefreshGeminiModels = { refreshGeminiCount++ },
                     onTestKey = { testedCount++ },
                     onSaveAll = { savedCount++ },
                     onClearKey = {
@@ -217,10 +221,14 @@ class AiSettingsAndExportPreviewTest {
         val modelDropdownWidth = composeTestRule.onNodeWithTag("model_dropdown_button").fetchSemanticsNode().size.width
         assertEquals("Model dropdown should span full width like provider dropdown", providerDropdownWidth, modelDropdownWidth)
 
-        // 2. Model dropdown with search & filter chip (Flash vs Pro)
+        // 2. Model dropdown triggers onModelDropdownOpened, exposes in-dropdown Refresh button, and filters Flash vs Pro
         composeTestRule.onNodeWithTag("model_dropdown_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
+        assertEquals(1, dropdownOpenedCount)
         composeTestRule.onNodeWithTag("model_search_input").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dropdown_refresh_models_button").assertIsDisplayed().performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, refreshGeminiCount)
         composeTestRule.onNodeWithTag("model_filter_chip").assertIsDisplayed()
 
         // Toggle filter off to expose Gemini 2.5 Pro and search for "Pro"
@@ -268,5 +276,67 @@ class AiSettingsAndExportPreviewTest {
         composeTestRule.onNodeWithTag("close_api_key_dialog").performScrollTo().performClick()
         composeTestRule.waitForIdle()
         assertTrue(dismissedCount >= 1)
+    }
+
+    @Test
+    fun apiKeyDialog_rendersCatalogStatusAndUnsavedKeyBanners_localizedEnAndAr() {
+        var appLang by mutableStateOf("en")
+        var catalogState by mutableStateOf<com.example.data.CatalogUiState>(
+            com.example.data.CatalogUiState.CachedFallback(
+                reason = com.example.data.CatalogFallbackReason.OFFLINE,
+                cachedAtMillis = 1_000_000L,
+                isStale = true,
+                keySource = com.example.data.KeySource.USER
+            )
+        )
+        var showUnsavedHint by mutableStateOf(true)
+
+        composeTestRule.setContent {
+            MyApplicationTheme(darkTheme = false) {
+                ApiKeyDialog(
+                    selectedProvider = ModelProvider.GEMINI,
+                    geminiKey = "AIzaSy-unsaved-preview",
+                    openRouterKey = "",
+                    selectedModel = "gemini-2.5-flash",
+                    availableModels = listOf(
+                        AiModelInfo(
+                            id = "gemini-2.5-flash",
+                            name = "Gemini 2.5 Flash",
+                            provider = ModelProvider.GEMINI,
+                            isFreeTier = true,
+                            tier = "Flash"
+                        )
+                    ),
+                    catalogUiState = catalogState,
+                    showSaveUnsavedKeyHint = showUnsavedHint,
+                    currentClockMillis = 100_000_000L,
+                    isTestingKey = false,
+                    testKeyResult = null,
+                    remainingDailyRequests = 1500,
+                    totalDailyQuota = 1500,
+                    onDismiss = {},
+                    onSelectProvider = {},
+                    onGeminiKeyChange = {},
+                    onOpenRouterKeyChange = {},
+                    onSelectModel = {},
+                    onTestKey = {},
+                    onSaveAll = {},
+                    onClearKey = {},
+                    appLanguage = appLang
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("catalog_status_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("catalog_status_banner").assertTextContains("Text generation requires an internet connection", substring = true)
+        composeTestRule.onNodeWithTag("unsaved_key_hint_banner").assertIsDisplayed()
+
+        // Switch to Arabic + EmptyCompatible(hasPreviousCache = false)
+        appLang = "ar"
+        showUnsavedHint = false
+        catalogState = com.example.data.CatalogUiState.EmptyCompatible(hasPreviousCache = false)
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("catalog_status_banner").assertTextContains("لا توجد نماذج متاحة", substring = true)
     }
 }

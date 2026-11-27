@@ -55,7 +55,9 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.Error
 import androidx.compose.material.icons.filled.FileUpload
 import androidx.compose.material.icons.filled.Hub
 import androidx.compose.material.icons.filled.Key
@@ -65,19 +67,25 @@ import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Psychology
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.Translate
+import com.example.data.GenerationErrorState
+import com.example.data.extractAttemptReport
 import com.example.data.local.WordHistoryEntity
 import com.example.ui.components.AutoSizingText
+import com.example.ui.components.FailoverNoticeBanner
+import com.example.ui.components.GenerationErrorBanner
 import com.example.ui.components.HistoryFormatterCache
 import com.example.ui.components.HistorySortBottomSheet
 import com.example.util.HistorySortOption
 import com.example.ui.components.NomenListResultView
 import androidx.compose.material.icons.filled.WarningAmber
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -129,7 +137,9 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
 import kotlin.math.roundToInt
 import androidx.compose.ui.res.painterResource
@@ -185,11 +195,67 @@ import com.example.ui.theme.GeoPrimary
 import com.example.ui.theme.GeoPrimaryContainer
 import com.example.ui.i18n.AppStrings
 import com.example.ui.i18n.LocalAppLanguage
+import com.example.ui.i18n.SettingsStrings
 import com.example.ui.theme.GeoSecondary
 import com.example.ui.theme.GeoSurface
 import com.example.ui.theme.GeoSurfaceVariant
 
 private val SCREEN_WORD_SPLIT_REGEX = Regex("[\\s,;]+")
+
+internal data class VoiceSearchLaunchConfig(
+    val languageTag: String,
+    val prompt: String
+)
+
+internal fun resolveVoiceSearchConfig(
+    voiceSearchLanguage: String,
+    strings: SettingsStrings
+): VoiceSearchLaunchConfig {
+    return when (com.example.ui.theme.ThemePreferences.normalizeVoiceSearchLanguage(voiceSearchLanguage)) {
+        "en" -> VoiceSearchLaunchConfig(
+            languageTag = "en-US",
+            prompt = strings.voiceSearchPromptEnglish
+        )
+        else -> VoiceSearchLaunchConfig(
+            languageTag = "de-DE",
+            prompt = strings.voiceSearchPromptGerman
+        )
+    }
+}
+
+internal fun buildVoiceSearchIntent(
+    voiceSearchLanguage: String,
+    strings: SettingsStrings
+): Intent {
+    val config = resolveVoiceSearchConfig(voiceSearchLanguage, strings)
+    return Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE, config.languageTag)
+        putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, config.languageTag)
+        putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, config.languageTag)
+        putExtra(RecognizerIntent.EXTRA_PROMPT, config.prompt)
+    }
+}
+
+internal fun handleVoiceRecognitionResult(
+    resultCode: Int,
+    data: Intent?,
+    target: String?,
+    onMainVoiceResult: (String) -> Unit,
+    onHistoryVoiceResult: (String) -> Unit
+): Boolean {
+    if (resultCode != Activity.RESULT_OK) return false
+    val spokenText = data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+        ?.firstOrNull()
+        ?.trim()
+    if (spokenText.isNullOrBlank()) return false
+    if (target == "history") {
+        onHistoryVoiceResult(spokenText)
+    } else {
+        onMainVoiceResult(spokenText)
+    }
+    return true
+}
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -198,6 +264,8 @@ fun MainScreen(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
+    val keyboardController = LocalSoftwareKeyboardController.current
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val historyList by viewModel.historyList.collectAsStateWithLifecycle()
     val ttsSpeed by viewModel.ttsSpeedRate.collectAsStateWithLifecycle()
@@ -207,7 +275,7 @@ fun MainScreen(
     val strings = remember(uiState.appLanguage) { AppStrings.get(uiState.appLanguage) }
 
     val activeModelInfo = remember(uiState.selectedModel, uiState.availableModels) {
-        uiState.availableModels.find { it.id == uiState.selectedModel }
+        uiState.availableModels.find { it.id.equals(uiState.selectedModel, ignoreCase = true) }
             ?: uiState.availableModels.firstOrNull()
     }
 
@@ -223,33 +291,28 @@ fun MainScreen(
     val speechRecognizerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
-        if (result.resultCode == Activity.RESULT_OK) {
-            val spokenText = result.data?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)?.firstOrNull()
-            if (!spokenText.isNullOrBlank()) {
-                if (voiceSearchTarget == "history") {
-                    historySearchQuery = spokenText
-                } else {
-                    viewModel.onQueryChange(spokenText)
-                }
+        handleVoiceRecognitionResult(
+            resultCode = result.resultCode,
+            data = result.data,
+            target = voiceSearchTarget,
+            onMainVoiceResult = { spokenText ->
+                viewModel.onQueryChange(spokenText)
+                focusManager.clearFocus()
+                keyboardController?.hide()
+                viewModel.onSearch(spokenText)
+            },
+            onHistoryVoiceResult = { spokenText ->
+                historySearchQuery = spokenText
+                focusManager.clearFocus()
+                keyboardController?.hide()
             }
-        }
+        )
     }
 
     val launchVoiceSearch: (String) -> Unit = { target ->
         voiceSearchTarget = target
-        val (langCode, prompt) = when (uiState.appLanguage.lowercase().take(2)) {
-            "de" -> "de-DE" to strings.voiceSearchPromptGerman
-            "ar" -> "ar-SA" to "تحدث الآن للبحث..."
-            else -> "en-US" to strings.voiceSearchPromptEnglish
-        }
         try {
-            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, langCode)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, langCode)
-                putExtra(RecognizerIntent.EXTRA_ONLY_RETURN_LANGUAGE_PREFERENCE, langCode)
-                putExtra(RecognizerIntent.EXTRA_PROMPT, prompt)
-            }
+            val intent = buildVoiceSearchIntent(uiState.voiceSearchLanguage, strings)
             speechRecognizerLauncher.launch(intent)
         } catch (e: Exception) {
             Toast.makeText(context, strings.voiceSearchNotAvailable, Toast.LENGTH_SHORT).show()
@@ -314,8 +377,9 @@ fun MainScreen(
         }
     }
 
-    LaunchedEffect(uiState.errorMessage) {
-        uiState.errorMessage?.let { errorMsg ->
+    LaunchedEffect(uiState.errorMessage, uiState.generationErrorState) {
+        val errorMsg = uiState.errorMessage
+        if (errorMsg != null && uiState.generationErrorState == null) {
             snackbarHostState.showSnackbar(errorMsg)
             viewModel.onDismissError()
         }
@@ -691,7 +755,13 @@ fun MainScreen(
 
                         // Search Submit Button (Standardized decline-button outlined style with fully visible label)
                         OutlinedButton(
-                            onClick = { viewModel.onSearch() },
+                            onClick = {
+                                if (uiState.isSearching) {
+                                    viewModel.cancelSearch()
+                                } else {
+                                    viewModel.onSearch()
+                                }
+                            },
                             enabled = true,
                             colors = ButtonDefaults.outlinedButtonColors(
                                 containerColor = GeoSurfaceVariant,
@@ -756,6 +826,38 @@ fun MainScreen(
                         SprechTempoControl(
                             speed = ttsSpeed,
                             onSpeedChange = { viewModel.setTtsSpeed(it) }
+                        )
+                    }
+                }
+
+                // B4: Subtle auto-dismissing Failover Switch Notice Banner
+                uiState.failoverNotice?.let { notice ->
+                    item(key = "failover_notice_banner") {
+                        FailoverNoticeBanner(
+                            notice = notice,
+                            strings = strings,
+                            containerColor = GeoPrimaryContainer.copy(alpha = 0.72f),
+                            contentColor = GeoOnPrimaryContainer,
+                            accentColor = GeoPrimary,
+                            borderColor = GeoBorder,
+                            onDismiss = { viewModel.onDismissFailoverNotice() }
+                        )
+                    }
+                }
+
+                // Failure Domain B: User-centric Generation Error Banner with hidden-by-default redacted diagnostics
+                uiState.generationErrorState?.let { genError ->
+                    item(key = "generation_error_banner") {
+                        val diagnostics = remember(genError) {
+                            viewModel.getRedactedDiagnostics(genError.extractAttemptReport())
+                        }
+                        GenerationErrorBanner(
+                            errorState = genError,
+                            strings = strings,
+                            redactedDiagnosticsText = diagnostics,
+                            onRetry = { viewModel.onRetryLastSearch() },
+                            onOpenSettings = { viewModel.onOpenApiKeyDialog() },
+                            onDismiss = { viewModel.onDismissGenerationError() }
                         )
                     }
                 }
@@ -1035,12 +1137,16 @@ fun MainScreen(
             geminiKey = uiState.geminiApiKeyInput,
             openRouterKey = uiState.openRouterApiKeyInput,
             selectedModel = uiState.selectedModel,
+            defaultModel = uiState.defaultModel,
+            isDefaultModelUnavailable = uiState.isDefaultModelUnavailable,
             availableModels = uiState.availableModels,
             selectedTheme = uiState.selectedTheme,
             isTestingKey = uiState.isTestingKey,
             testKeyResult = uiState.testKeyResult,
             isRefreshingModels = uiState.isRefreshingModels,
             refreshModelsStatus = uiState.refreshModelsStatus,
+            catalogUiState = uiState.catalogUiState,
+            showSaveUnsavedKeyHint = uiState.showSaveUnsavedKeyHint,
             remainingDailyRequests = uiState.remainingDailyRequests,
             totalDailyQuota = uiState.totalDailyQuota,
             savedHistoryCount = historyList.size,
@@ -1052,6 +1158,7 @@ fun MainScreen(
             onGeminiKeyChange = { key -> viewModel.onGeminiApiKeyInputChange(key) },
             onOpenRouterKeyChange = { key -> viewModel.onOpenRouterApiKeyInputChange(key) },
             onSelectModel = { modelId -> viewModel.onSelectModel(modelId) },
+            onModelDropdownOpened = { viewModel.onModelDropdownOpened() },
             onRefreshOpenRouterModels = { viewModel.onRefreshOpenRouterModels() },
             onRefreshGeminiModels = { viewModel.onRefreshGeminiModels() },
             onSelectTheme = { theme -> viewModel.onThemeSelected(theme) },
@@ -1074,7 +1181,9 @@ fun MainScreen(
             appLanguage = uiState.appLanguage,
             onAppLanguageSelected = { lang -> viewModel.onAppLanguageSelected(lang) },
             translationLanguage = uiState.translationLanguage,
-            onTranslationLanguageSelected = { lang -> viewModel.onTranslationLanguageSelected(lang) }
+            onTranslationLanguageSelected = { lang -> viewModel.onTranslationLanguageSelected(lang) },
+            voiceSearchLanguage = uiState.voiceSearchLanguage,
+            onVoiceSearchLanguageSelected = { lang -> viewModel.onVoiceSearchLanguageSelected(lang) }
         )
     }
 

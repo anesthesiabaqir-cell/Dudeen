@@ -2,7 +2,15 @@ package com.example.data.repository
 
 import com.example.data.AiModelInfo
 import com.example.data.ApiKeyManager
+import com.example.data.CatalogFallbackReason
+import com.example.data.CatalogUiState
+import com.example.data.FailoverSwitchNotice
+import com.example.data.GeminiCatalogSyncResult
+import com.example.data.GeminiClock
+import com.example.data.GrammarSearchOutcome
+import com.example.data.KeySource
 import com.example.data.ModelProvider
+import com.example.data.SystemGeminiClock
 import com.example.data.local.ExternalHistoryStorage
 import com.example.data.local.SearchQueryDao
 import com.example.data.local.SearchQueryEntity
@@ -11,7 +19,9 @@ import com.example.data.local.WordHistoryEntity
 import com.example.data.model.WordDeclensionResult
 import com.example.data.model.withResolvedSentenceExamples
 import com.example.data.model.withResolvedWordExamples
+import com.example.data.remote.GeminiCatalogHttpResult
 import com.example.data.remote.GeminiDeclensionService
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
@@ -19,16 +29,33 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import java.util.Collections
 
-class WordRepository(
+class WordRepository @JvmOverloads constructor(
     private val historyDao: WordHistoryDao,
     private val geminiService: GeminiDeclensionService,
     private val apiKeyManager: ApiKeyManager,
     private val searchQueryDao: SearchQueryDao? = null,
     val externalHistoryStorage: ExternalHistoryStorage? = null,
-    val notebookRepository: com.example.data.notebook.NotebookRepository? = null
+    val notebookRepository: com.example.data.notebook.NotebookRepository? = null,
+    private val clock: GeminiClock = SystemGeminiClock,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO
 ) {
     private val historyMutex = Mutex()
+    @Volatile
+    private var inMemoryLiveGeminiCatalog: List<AiModelInfo>? = null
+    @Volatile
+    private var inMemoryLiveKeyFingerprint: String? = null
+    @Volatile
+    private var sessionOverrideModelId: String? = null
+    @Volatile
+    private var sessionOverrideKeyFp: String = ""
+    private val sessionInvalidatedIds: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
+
+    fun clearSessionModelOverride() {
+        sessionOverrideModelId = null
+        sessionOverrideKeyFp = ""
+    }
 
     val searchHistory: Flow<List<WordHistoryEntity>> = historyDao.getAllHistory()
         .catch { emit(emptyList()) }
@@ -109,31 +136,322 @@ class WordRepository(
 
     fun clearApiKey() = apiKeyManager.clearApiKey()
 
+    fun getGeminiKeyWithSource(): Pair<String, KeySource> = apiKeyManager.getGeminiKeyWithSource()
+
+    fun isNetworkAvailable(): Boolean = geminiService.checkNetworkAvailable()
+
+    fun getDefaultModel(provider: ModelProvider = getSelectedProvider()): String =
+        apiKeyManager.getDefaultModel(provider)
+
+    fun getActiveModel(provider: ModelProvider = getSelectedProvider()): String =
+        apiKeyManager.getActiveModel(provider)
+
+    fun isDefaultModelMissingInCatalog(
+        models: List<AiModelInfo>,
+        provider: ModelProvider = getSelectedProvider()
+    ): Boolean = apiKeyManager.isDefaultModelMissingInCatalog(models, provider)
+
+    fun selectUserDefaultModel(modelId: String, provider: ModelProvider = getSelectedProvider()) =
+        apiKeyManager.selectUserDefaultModel(modelId, provider)
+
+    fun saveActiveWorkingModel(modelId: String, provider: ModelProvider = getSelectedProvider()) =
+        apiKeyManager.saveActiveWorkingModel(modelId, provider)
+
     fun getSelectedModel(provider: ModelProvider = getSelectedProvider()): String =
         apiKeyManager.getSelectedModel(provider)
 
     fun saveSelectedModel(modelId: String, provider: ModelProvider = getSelectedProvider()) =
         apiKeyManager.saveSelectedModel(modelId, provider)
 
-    fun getAvailableModelsForProvider(provider: ModelProvider = getSelectedProvider()): List<AiModelInfo> =
-        apiKeyManager.getModelsForActiveProvider(provider)
+    fun getAvailableModelsForProvider(provider: ModelProvider = getSelectedProvider()): List<AiModelInfo> {
+        if (provider == ModelProvider.GEMINI) {
+            val activeFp = ApiKeyManager.computeKeyFingerprint(apiKeyManager.getGeminiApiKey())
+            val live = inMemoryLiveGeminiCatalog
+            if (live != null && activeFp.isNotEmpty() && inMemoryLiveKeyFingerprint == activeFp) {
+                val invalidated = synchronized(sessionInvalidatedIds) { sessionInvalidatedIds.toSet() }
+                return if (invalidated.isEmpty()) live else live.filter { !invalidated.contains(it.id.lowercase()) }
+            }
+            return apiKeyManager.getCachedGeminiModels()
+        }
+        return apiKeyManager.getModelsForActiveProvider(provider)
+    }
+
+    fun inspectInitialGeminiCatalogState(apiKeyOverride: String? = null): GeminiCatalogSyncResult {
+        val trimmedOverride = apiKeyOverride?.trim().orEmpty()
+        return if (trimmedOverride.isNotEmpty()) {
+            val userSaved = apiKeyManager.getUserEnteredGeminiKey().trim()
+            val builtIn = apiKeyManager.getBuiltInGeminiKey()
+            val isUnsaved = trimmedOverride != userSaved && !(userSaved.isEmpty() && trimmedOverride == builtIn)
+            withSnapshotState(
+                apiKey = trimmedOverride,
+                keySource = KeySource.USER,
+                isUnsavedKey = isUnsaved
+            )
+        } else {
+            withSnapshotState(
+                apiKey = apiKeyManager.getGeminiApiKey(),
+                keySource = apiKeyManager.getGeminiKeyWithSource().second,
+                isUnsavedKey = false
+            )
+        }
+    }
+
+    private fun withSnapshotState(
+        apiKey: String,
+        keySource: KeySource,
+        isUnsavedKey: Boolean
+    ): GeminiCatalogSyncResult {
+        val snapshot = apiKeyManager.getCachedGeminiModelsSnapshot(apiKey)
+        val activeFp = ApiKeyManager.computeKeyFingerprint(apiKey)
+        val keyChanged = snapshot.validModels.isNotEmpty() &&
+            activeFp.isNotBlank() &&
+            snapshot.apiKeyFingerprint.isNotBlank() &&
+            snapshot.apiKeyFingerprint != activeFp
+
+        val catalogState = when {
+            snapshot.isCorrupt -> CatalogUiState.CorruptCache
+            keyChanged -> CatalogUiState.CachedFallback(
+                reason = CatalogFallbackReason.KEY_CHANGED,
+                cachedAtMillis = snapshot.fetchedAtMillis,
+                isStale = snapshot.isStale,
+                keySource = keySource
+            )
+            keySource == KeySource.NONE -> if (snapshot.validModels.isNotEmpty()) {
+                CatalogUiState.CachedFallback(
+                    reason = CatalogFallbackReason.MISSING_KEY,
+                    cachedAtMillis = snapshot.fetchedAtMillis,
+                    isStale = snapshot.isStale,
+                    keySource = KeySource.NONE
+                )
+            } else {
+                CatalogUiState.MissingKey
+            }
+            snapshot.validModels.isNotEmpty() -> CatalogUiState.CachedFallback(
+                reason = CatalogFallbackReason.OFFLINE,
+                cachedAtMillis = snapshot.fetchedAtMillis,
+                isStale = snapshot.isStale,
+                keySource = keySource
+            )
+            else -> null
+        } ?: CatalogUiState.EmptyCompatible(hasPreviousCache = false)
+
+        return GeminiCatalogSyncResult(
+            models = snapshot.validModels,
+            catalogState = catalogState,
+            repairedSelectedModel = null,
+            isUnsavedKey = isUnsavedKey,
+            showSaveKeyHint = false,
+            isKeyChangedFallback = keyChanged,
+            keySource = keySource,
+            isFromLiveServer = false
+        )
+    }
+
+    suspend fun refreshGeminiModelsWithState(
+        apiKeyOverride: String? = null
+    ): GeminiCatalogSyncResult = withContext(ioDispatcher) {
+        val userSavedKey = apiKeyManager.getUserEnteredGeminiKey().trim()
+        val builtInKey = apiKeyManager.getBuiltInGeminiKey()
+        val trimmedOverride = apiKeyOverride?.trim()
+
+        val (effectiveKey, keySource, isUnsavedKey) = if (!trimmedOverride.isNullOrEmpty()) {
+            val isSavedUser = userSavedKey.isNotEmpty() && trimmedOverride == userSavedKey
+            val isBuiltIn = userSavedKey.isEmpty() && builtInKey.isNotEmpty() && trimmedOverride == builtInKey
+            when {
+                isSavedUser -> Triple(trimmedOverride, KeySource.USER, false)
+                isBuiltIn -> Triple(trimmedOverride, KeySource.BUILT_IN, false)
+                else -> Triple(trimmedOverride, KeySource.USER, true)
+            }
+        } else {
+            val (resolved, src) = apiKeyManager.getGeminiKeyWithSource()
+            Triple(resolved, src, false)
+        }
+
+        val snapshot = apiKeyManager.getCachedGeminiModelsSnapshot(effectiveKey)
+        val activeFp = ApiKeyManager.computeKeyFingerprint(effectiveKey)
+        val keyChanged = snapshot.validModels.isNotEmpty() &&
+            activeFp.isNotBlank() &&
+            snapshot.apiKeyFingerprint.isNotBlank() &&
+            snapshot.apiKeyFingerprint != activeFp
+
+        if (keySource == KeySource.NONE || effectiveKey.isBlank()) {
+            val fallbackState = when {
+                snapshot.isCorrupt -> CatalogUiState.CorruptCache
+                snapshot.validModels.isNotEmpty() -> CatalogUiState.CachedFallback(
+                    reason = CatalogFallbackReason.MISSING_KEY,
+                    cachedAtMillis = snapshot.fetchedAtMillis,
+                    isStale = snapshot.isStale,
+                    keySource = KeySource.NONE
+                )
+                else -> CatalogUiState.MissingKey
+            }
+            return@withContext GeminiCatalogSyncResult(
+                models = snapshot.validModels,
+                catalogState = fallbackState,
+                repairedSelectedModel = null,
+                isUnsavedKey = false,
+                showSaveKeyHint = false,
+                isKeyChangedFallback = keyChanged,
+                keySource = KeySource.NONE,
+                isFromLiveServer = false
+            )
+        }
+
+        when (val httpResult = geminiService.fetchGeminiModelsPaginated(effectiveKey, keySource)) {
+            is GeminiCatalogHttpResult.Success -> {
+                val parsedModels = apiKeyManager.parseGeminiModelsJson(httpResult.aggregatedModelsJson)
+                if (parsedModels.isEmpty()) {
+                    // EmptyCompatible must NOT destroy a valid cache or clobber user's saved Default
+                    val hasPreviousCache = snapshot.validModels.isNotEmpty()
+                    val currentActive = apiKeyManager.getActiveModel(ModelProvider.GEMINI)
+                    val preservedSelection = if (hasPreviousCache && snapshot.validModels.any { it.id.equals(currentActive, ignoreCase = true) }) {
+                        currentActive
+                    } else if (hasPreviousCache) {
+                        apiKeyManager.repairSelectedGeminiModel(snapshot.validModels, currentActive, snapshot.invalidatedModels.keys)
+                    } else {
+                        if (!isUnsavedKey) {
+                            apiKeyManager.saveActiveWorkingModel("", ModelProvider.GEMINI)
+                        }
+                        ""
+                    }
+                    return@withContext GeminiCatalogSyncResult(
+                        models = if (hasPreviousCache) snapshot.validModels else emptyList(),
+                        catalogState = CatalogUiState.EmptyCompatible(hasPreviousCache = hasPreviousCache),
+                        repairedSelectedModel = preservedSelection,
+                        isUnsavedKey = isUnsavedKey,
+                        showSaveKeyHint = false,
+                        isKeyChangedFallback = keyChanged,
+                        keySource = keySource,
+                        isFromLiveServer = true
+                    )
+                }
+
+                val fetchedAt = clock.nowMillis()
+                inMemoryLiveGeminiCatalog = parsedModels
+                inMemoryLiveKeyFingerprint = activeFp
+                sessionInvalidatedIds.clear()
+
+                if (!isUnsavedKey) {
+                    // Atomic write after all pages succeed, clears matching invalidations & prunes >24h
+                    apiKeyManager.saveGeminiCatalogSnapshot(
+                        aggregatedModelsJson = httpResult.aggregatedModelsJson,
+                        apiKey = effectiveKey,
+                        fetchedAtMillis = fetchedAt
+                    )
+                }
+
+                val savedDefault = apiKeyManager.getDefaultModel(ModelProvider.GEMINI)
+                val currentActive = apiKeyManager.getActiveModel(ModelProvider.GEMINI)
+                val postRefreshInvalidations = if (!isUnsavedKey) {
+                    apiKeyManager.getCachedGeminiModelsSnapshot(effectiveKey).invalidatedModels.keys
+                } else {
+                    emptySet()
+                }
+                val candidateToKeep = currentActive.ifBlank { savedDefault }
+                val repairedActive = apiKeyManager.repairSelectedGeminiModel(
+                    models = parsedModels,
+                    currentSelected = candidateToKeep,
+                    invalidatedIds = postRefreshInvalidations
+                )
+
+                if (repairedActive.isBlank()) {
+                    if (!isUnsavedKey) {
+                        apiKeyManager.saveActiveWorkingModel("", ModelProvider.GEMINI)
+                    }
+                    return@withContext GeminiCatalogSyncResult(
+                        models = emptyList(),
+                        catalogState = CatalogUiState.EmptyCompatible(hasPreviousCache = snapshot.validModels.isNotEmpty()),
+                        repairedSelectedModel = "",
+                        isUnsavedKey = isUnsavedKey,
+                        showSaveKeyHint = false,
+                        isKeyChangedFallback = false,
+                        keySource = keySource,
+                        isFromLiveServer = true
+                    )
+                }
+
+                if (!isUnsavedKey) {
+                    // Only initialize Default if the user has never chosen/migrated one yet; never overwrite an existing Default
+                    if (savedDefault.isBlank()) {
+                        apiKeyManager.selectUserDefaultModel(repairedActive, ModelProvider.GEMINI)
+                    } else if (!repairedActive.equals(currentActive, ignoreCase = true)) {
+                        apiKeyManager.saveActiveWorkingModel(repairedActive, ModelProvider.GEMINI)
+                    }
+                }
+
+                GeminiCatalogSyncResult(
+                    models = parsedModels,
+                    catalogState = CatalogUiState.Fresh(count = parsedModels.size, fetchedAtMillis = fetchedAt),
+                    repairedSelectedModel = repairedActive,
+                    isUnsavedKey = isUnsavedKey,
+                    showSaveKeyHint = isUnsavedKey,
+                    isKeyChangedFallback = false,
+                    keySource = keySource,
+                    isFromLiveServer = true
+                )
+            }
+
+            is GeminiCatalogHttpResult.Error -> {
+                // B10: Unsaved key auth failure emits AuthError immediately without touching cache
+                if (isUnsavedKey && httpResult.reason == CatalogFallbackReason.AUTH_ERROR) {
+                    return@withContext GeminiCatalogSyncResult(
+                        models = snapshot.validModels,
+                        catalogState = CatalogUiState.AuthError(httpResult.keySource, httpResult.message),
+                        repairedSelectedModel = null,
+                        isUnsavedKey = true,
+                        showSaveKeyHint = false,
+                        isKeyChangedFallback = keyChanged,
+                        keySource = httpResult.keySource,
+                        isFromLiveServer = false
+                    )
+                }
+
+                val fallbackState = when {
+                    snapshot.isCorrupt -> CatalogUiState.CorruptCache
+                    snapshot.validModels.isNotEmpty() -> {
+                        val reason = if (keyChanged && httpResult.reason != CatalogFallbackReason.AUTH_ERROR) {
+                            CatalogFallbackReason.KEY_CHANGED
+                        } else {
+                            httpResult.reason
+                        }
+                        CatalogUiState.CachedFallback(
+                            reason = reason,
+                            cachedAtMillis = snapshot.fetchedAtMillis,
+                            isStale = snapshot.isStale,
+                            keySource = httpResult.keySource,
+                            detailMessage = httpResult.message
+                        )
+                    }
+                    else -> when (httpResult.reason) {
+                        CatalogFallbackReason.MISSING_KEY -> CatalogUiState.MissingKey
+                        CatalogFallbackReason.AUTH_ERROR -> CatalogUiState.AuthError(httpResult.keySource, httpResult.message)
+                        CatalogFallbackReason.OFFLINE -> CatalogUiState.Offline
+                        CatalogFallbackReason.SERVER_ERROR -> CatalogUiState.ServerError(httpResult.statusCode, httpResult.message)
+                        CatalogFallbackReason.EMPTY_COMPATIBLE -> CatalogUiState.EmptyCompatible(hasPreviousCache = false)
+                        CatalogFallbackReason.KEY_CHANGED -> CatalogUiState.Offline
+                    }
+                }
+
+                GeminiCatalogSyncResult(
+                    models = snapshot.validModels,
+                    catalogState = fallbackState,
+                    repairedSelectedModel = null,
+                    isUnsavedKey = isUnsavedKey,
+                    showSaveKeyHint = false,
+                    isKeyChangedFallback = keyChanged,
+                    keySource = httpResult.keySource,
+                    isFromLiveServer = false
+                )
+            }
+        }
+    }
 
     suspend fun refreshGeminiModels(apiKey: String = getGeminiApiKey()): Result<List<AiModelInfo>> {
-        val result = geminiService.fetchGeminiModelsFromApi(apiKey)
-        return if (result.isSuccess) {
-            val json = result.getOrNull().orEmpty()
-            apiKeyManager.saveCachedGeminiModels(json)
-            val parsedModels = apiKeyManager.parseGeminiModelsJson(json)
-            Result.success(parsedModels)
+        val syncResult = refreshGeminiModelsWithState(apiKey)
+        return if (syncResult.isFromLiveServer || syncResult.models.isNotEmpty()) {
+            Result.success(syncResult.models)
         } else {
-            // Fallback to cached models if available
-            val cached = apiKeyManager.getCachedGeminiModels()
-            val exception = result.exceptionOrNull() ?: Exception("Invalid Gemini API Key. Please check your key at ai.google.dev.")
-            if (cached.isNotEmpty()) {
-                Result.success(cached)
-            } else {
-                Result.failure(exception)
-            }
+            Result.failure(Exception(syncResult.catalogState.toString()))
         }
     }
 
@@ -145,7 +463,6 @@ class WordRepository(
             val parsedModels = apiKeyManager.parseOpenRouterModelsJson(json)
             Result.success(parsedModels)
         } else {
-            // Fallback to cached models if available
             val cached = apiKeyManager.getCachedOpenRouterModels()
             val exception = result.exceptionOrNull() ?: Exception("Modelle konnten nicht online geladen werden")
             if (cached.isNotEmpty()) {
@@ -265,7 +582,15 @@ class WordRepository(
         word: String,
         type: com.example.data.model.GrammarType,
         translationLang: String = "en"
-    ): com.example.data.model.GrammarResult = withContext(Dispatchers.IO) {
+    ): com.example.data.model.GrammarResult {
+        return searchGrammarWithMetadata(word, type, translationLang).result
+    }
+
+    suspend fun searchGrammarWithMetadata(
+        word: String,
+        type: com.example.data.model.GrammarType,
+        translationLang: String = "en"
+    ): GrammarSearchOutcome = withContext(ioDispatcher) {
         val trimmedInput = word.trim()
         val startingNotebookId = notebookRepository?.getActiveNotebookId()
         val cacheKey = buildCacheKey("${startingNotebookId.orEmpty()}_$trimmedInput", type, translationLang)
@@ -277,15 +602,13 @@ class WordRepository(
                     ?: findExistingInActivePrimaryLocked(trimmedInput, type)
             }
             if (existingEntity != null) {
-                // Rule 1: Word/sentence already exists in the active record.
-                // Display/use the existing entry as-is without duplicating it in Primary or Backup Storage,
-                // and keep it in its original position and original timestamp!
                 historyMutex.withLock {
                     if (startingNotebookId == null || notebookRepository?.getActiveNotebookId() == startingNotebookId) {
                         runCatching { recordSearchQuery(existingEntity.word, type) }
                     }
                 }
-                return@withContext cachedResult
+                val modelId = apiKeyManager.getSelectedModel(apiKeyManager.getSelectedProvider())
+                return@withContext GrammarSearchOutcome(cachedResult, modelId, modelId, null)
             }
         }
 
@@ -307,30 +630,139 @@ class WordRepository(
                 if (parsedLocal != null) {
                     memoryGrammarCache[cacheKey] = parsedLocal
                     memoryGrammarCache[buildCacheKey("${startingNotebookId.orEmpty()}_${localExisting.word}", type, translationLang)] = parsedLocal
-                    // Rule 1: Word/sentence already exists in the active record.
-                    // Do NOT add a new entry to either Primary or Backup Storage, and do NOT alter its order or timestamp!
                     historyMutex.withLock {
                         if (startingNotebookId == null || notebookRepository?.getActiveNotebookId() == startingNotebookId) {
                             runCatching { recordSearchQuery(localExisting.word, type) }
                         }
                     }
-                    return@withContext parsedLocal
+                    val modelId = apiKeyManager.getSelectedModel(apiKeyManager.getSelectedProvider())
+                    return@withContext GrammarSearchOutcome(parsedLocal, modelId, modelId, null)
                 }
             }
         }
 
         val provider = apiKeyManager.getSelectedProvider()
-        val apiKey = apiKeyManager.getActiveApiKey()
-        val modelId = apiKeyManager.getSelectedModel(provider)
+        val (apiKey, keySource) = if (provider == ModelProvider.GEMINI) {
+            apiKeyManager.getGeminiKeyWithSource()
+        } else {
+            apiKeyManager.getActiveApiKey() to KeySource.USER
+        }
+        val savedDefaultModel = apiKeyManager.getDefaultModel(provider)
+        val savedActiveModel = apiKeyManager.getActiveModel(provider)
+        var effectiveRequestedModel = savedDefaultModel.ifBlank { savedActiveModel }
 
-        val result = geminiService.fetchGrammar(
-            word = word,
-            type = type,
-            apiKey = apiKey,
-            provider = provider,
-            selectedModelId = modelId,
-            translationLang = translationLang
-        )
+        val failoverNotice: FailoverSwitchNotice? = null
+        var usedModelId = savedActiveModel.ifBlank { effectiveRequestedModel }
+        val autoPersisted = false
+        var healedInPlace = false
+
+        val result = if (provider == ModelProvider.GEMINI) {
+            val activeFp = ApiKeyManager.computeKeyFingerprint(apiKey)
+            val snapshot = apiKeyManager.getCachedGeminiModelsSnapshot(apiKey)
+            val keyMismatch = snapshot.validModels.isNotEmpty() &&
+                activeFp.isNotBlank() &&
+                snapshot.apiKeyFingerprint.isNotBlank() &&
+                snapshot.apiKeyFingerprint != activeFp
+
+            val live = inMemoryLiveGeminiCatalog
+            val hasLiveForKey = live != null && activeFp.isNotBlank() && inMemoryLiveKeyFingerprint == activeFp
+
+            // Live-first candidate sourcing; suppress cross-key cached failover until verified live fetch completes
+            var failoverModels = when {
+                hasLiveForKey -> live!!
+                keyMismatch -> emptyList()
+                else -> snapshot.validModels
+            }
+            if (failoverModels.isEmpty() && apiKey.isNotBlank() && geminiService.checkNetworkAvailable()) {
+                val coldSync = runCatching { refreshGeminiModelsWithState(apiKey) }.getOrNull()
+                if (coldSync != null && coldSync.models.isNotEmpty()) {
+                    failoverModels = coldSync.models
+                }
+            }
+            val invalidatedSet = if (hasLiveForKey || (inMemoryLiveGeminiCatalog != null && inMemoryLiveKeyFingerprint == activeFp)) {
+                sessionInvalidatedIds.toSet()
+            } else {
+                (snapshot.invalidatedModels.keys + sessionInvalidatedIds).toSet()
+            }
+
+            // Always start from saved Default unless missing from live catalog or invalidated;
+            // cooldown skipping for Default is enforced inside executeGeminiWithPolicy (R2).
+            val defaultMissingInCatalog = savedDefaultModel.isNotBlank() &&
+                failoverModels.isNotEmpty() &&
+                isDefaultModelMissingInCatalog(failoverModels, ModelProvider.GEMINI)
+            val defaultInvalidated = savedDefaultModel.isNotBlank() &&
+                invalidatedSet.any { it.equals(savedDefaultModel, ignoreCase = true) }
+
+            val primaryModelForLookup = when {
+                savedDefaultModel.isNotBlank() && !defaultMissingInCatalog && !defaultInvalidated ->
+                    savedDefaultModel
+                failoverModels.isNotEmpty() ->
+                    apiKeyManager.repairSelectedGeminiModel(failoverModels, savedActiveModel, invalidatedSet)
+                        .ifBlank { savedActiveModel }
+                else -> savedActiveModel.ifBlank { savedDefaultModel }
+            }
+            effectiveRequestedModel = primaryModelForLookup
+
+            val activeWorkingForLookup = savedActiveModel.takeIf { modelId ->
+                modelId.isNotBlank() &&
+                    !modelId.equals(primaryModelForLookup, ignoreCase = true) &&
+                    (failoverModels.isEmpty() || failoverModels.any { it.id.equals(modelId, ignoreCase = true) })
+            }
+
+            val versionById = failoverModels.associate { it.id.lowercase() to it.version }
+
+            val fetchOutcome = geminiService.fetchGrammarWithMetadata(
+                word = word,
+                type = type,
+                apiKey = apiKey,
+                provider = provider,
+                selectedModelId = primaryModelForLookup,
+                translationLang = translationLang,
+                keySource = keySource,
+                failoverCatalogModels = failoverModels,
+                initialInvalidatedModelIds = invalidatedSet,
+                onModelInvalidated = { deadModelId ->
+                    sessionInvalidatedIds.add(deadModelId.lowercase())
+                    apiKeyManager.markGeminiModelInvalid(deadModelId, clock.nowMillis())
+                },
+                lastKnownGoodModelId = apiKeyManager.getLastKnownGoodModel(apiKey),
+                activeWorkingModelId = activeWorkingForLookup,
+                capabilityOverrideLookup = { id ->
+                    apiKeyManager.getCapabilityOverride(id, versionById[id.lowercase()].orEmpty())
+                },
+                onCapabilityOverrideSaved = { ov ->
+                    apiKeyManager.saveCapabilityOverride(ov)
+                },
+                catalogVersionLookup = { id ->
+                    versionById[id.lowercase()].orEmpty()
+                }
+            )
+            usedModelId = fetchOutcome.usedModelId
+            healedInPlace = fetchOutcome.healedInPlace
+
+            if (usedModelId.isNotBlank()) {
+                // Always update activeGeminiModel (✓) & LKG; NEVER overwrite user-pinned defaultGeminiModel
+                if (savedDefaultModel.isNotBlank() && usedModelId.equals(savedDefaultModel, ignoreCase = true)) {
+                    apiKeyManager.recordPrimaryModelSuccess(usedModelId, apiKey)
+                } else {
+                    apiKeyManager.recordFallbackModelSuccess(
+                        modelId = usedModelId,
+                        apiKey = apiKey,
+                        immediatePersist = false
+                    )
+                }
+            }
+            fetchOutcome.grammarResult
+        } else {
+            geminiService.fetchGrammar(
+                word = word,
+                type = type,
+                apiKey = apiKey,
+                provider = provider,
+                selectedModelId = savedDefaultModel.ifBlank { savedActiveModel },
+                translationLang = translationLang
+            )
+        }
 
         // Increment daily usage on successful network lookup
         apiKeyManager.incrementDailyUsage(provider)
@@ -347,7 +779,14 @@ class WordRepository(
         }
 
         if (cleanResultWord.isBlank() || cleanResultWord.equals("null", ignoreCase = true)) {
-            return@withContext result
+            return@withContext GrammarSearchOutcome(
+                result = result,
+                requestedModelId = effectiveRequestedModel,
+                usedModelId = usedModelId,
+                failoverNotice = failoverNotice,
+                isAutoPersisted = autoPersisted,
+                healedInPlace = healedInPlace
+            )
         }
 
         // Build candidate history entity
@@ -460,7 +899,14 @@ class WordRepository(
             }
         }
 
-        return@withContext result
+        return@withContext GrammarSearchOutcome(
+            result = result,
+            requestedModelId = effectiveRequestedModel,
+            usedModelId = usedModelId,
+            failoverNotice = failoverNotice,
+            isAutoPersisted = autoPersisted,
+            healedInPlace = healedInPlace
+        )
     }
 
     /**
