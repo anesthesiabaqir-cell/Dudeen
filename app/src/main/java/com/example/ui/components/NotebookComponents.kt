@@ -698,11 +698,11 @@ fun CreateNotebookDialog(
     onDismiss: () -> Unit,
     onCreate: (name: String, themeColorId: String, themeMode: String) -> Unit,
     appLanguage: String = "de",
-    initialThemeColorId: String = "Dunkelblau",
+    initialThemeColorId: String = AppThemePackage.NAT_FERN.id,
     initialThemeMode: String = "auto"
 ) {
     var notebookName by remember { mutableStateOf("") }
-    var selectedThemeId by remember(initialThemeColorId) { mutableStateOf(initialThemeColorId.ifBlank { "Dunkelblau" }) }
+    var selectedThemeId by remember(initialThemeColorId) { mutableStateOf(initialThemeColorId.ifBlank { AppThemePackage.NAT_FERN.id }) }
     var selectedThemeMode by remember(initialThemeMode) { mutableStateOf(initialThemeMode.ifBlank { "auto" }) }
     val strings = remember(appLanguage) { AppStrings.get(appLanguage) }
     val palette = rememberNotebookDialogPalette()

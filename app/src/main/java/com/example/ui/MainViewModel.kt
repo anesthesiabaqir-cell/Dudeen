@@ -148,7 +148,7 @@ data class MainUiState(
     val isExportDialogOpen: Boolean = false,
     val exportOpenedFromSettings: Boolean = false,
     val isColorWindowOpen: Boolean = false,
-    val selectedTheme: AppThemePackage = AppThemePackage.SCHIEFER,
+    val selectedTheme: AppThemePackage = AppThemePackage.NAT_FERN,
     val isTestingKey: Boolean = false,
     val testKeyResult: Pair<Boolean, String>? = null, // Pair(isSuccess, message)
     val remainingDailyRequests: Int = 20,
@@ -193,6 +193,7 @@ data class MainUiState(
     val renameNotebookError: String? = null,
     val deleteNotebookError: String? = null,
     val pendingDeletePermissionNotebookName: String? = null,
+    val pendingDeletePrimaryNotebookIds: List<String> = emptyList(),
     val manageNotebooksInitialSection: Int = 0,
     val searchQueriesPerType: Map<GrammarType, String> = mapOf(
         GrammarType.NOMEN to "",
@@ -286,6 +287,15 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    private fun resolveStartupTheme(notebook: Notebook?): AppThemePackage {
+        val savedId = notebook?.settings?.themeColorId?.trim().orEmpty()
+        return if (savedId.isNotBlank() && !savedId.equals("null", ignoreCase = true)) {
+            AppThemePackage.fromId(savedId)
+        } else {
+            AppThemePackage.NAT_FERN
+        }
+    }
+
     private val initialProvider: ModelProvider = repository.getSelectedProvider()
     private val initialPrimarySnapshot = notebookRepository.getQuickInitialPrimarySnapshot()
     private val initialActiveNotebook: Notebook? = initialPrimarySnapshot.activeNotebook
@@ -296,10 +306,7 @@ class MainViewModel @JvmOverloads constructor(
             selectedProvider = initialProvider,
             selectedModel = repository.getActiveModel(initialProvider),
             defaultModel = repository.getDefaultModel(initialProvider),
-            selectedTheme = AppThemePackage.fromId(
-                initialActiveNotebook?.settings?.themeColorId?.ifBlank { themePreferences.getSelectedTheme().id }
-                    ?: themePreferences.getSelectedTheme().id
-            ),
+            selectedTheme = resolveStartupTheme(initialActiveNotebook),
             allNotebooks = initialPrimarySnapshot.notebooks,
             activeNotebook = initialActiveNotebook,
             backupFolders = notebookBackupManager.backupFolders.value,
@@ -367,11 +374,7 @@ class MainViewModel @JvmOverloads constructor(
 
                 val notebookSettings = activeNotebook?.settings
 
-                val activeTheme = if (notebookSettings != null) {
-                    AppThemePackage.fromId(notebookSettings.themeColorId)
-                } else {
-                    themePreferences.getSelectedTheme()
-                }
+                val activeTheme = resolveStartupTheme(activeNotebook)
                 val activeThemeMode = notebookSettings?.themeMode?.ifBlank { themePreferences.getThemeMode() }
                     ?: themePreferences.getThemeMode()
                 val initialTtsSpeed = notebookSettings?.ttsSpeed ?: themePreferences.getTtsSpeed()
@@ -546,9 +549,19 @@ class MainViewModel @JvmOverloads constructor(
             }
             val backupSnapshot = runCatching { notebookBackupManager.scanBackupSnapshot() }.getOrNull()
             _uiState.update { current ->
+                val resolvedActive = if (snapshot.loadState == PrimaryNotebooksLoadState.UNAVAILABLE) {
+                    current.activeNotebook
+                } else {
+                    snapshot.activeNotebook
+                }
                 current.copy(
                     allNotebooks = if (snapshot.loadState == PrimaryNotebooksLoadState.UNAVAILABLE) current.allNotebooks else snapshot.notebooks,
-                    activeNotebook = if (snapshot.loadState == PrimaryNotebooksLoadState.UNAVAILABLE) current.activeNotebook else snapshot.activeNotebook,
+                    activeNotebook = resolvedActive,
+                    selectedTheme = if (snapshot.loadState == PrimaryNotebooksLoadState.LOADED) {
+                        resolveStartupTheme(resolvedActive)
+                    } else {
+                        current.selectedTheme
+                    },
                     primaryNotebooksLoadState = snapshot.loadState,
                     primaryStorageUnavailableReason = snapshot.unavailableReason,
                     backupNotebooks = backupSnapshot?.allEntries ?: current.backupNotebooks,
@@ -2219,6 +2232,7 @@ class MainViewModel @JvmOverloads constructor(
             current.copy(
                 allNotebooks = updatedAll,
                 activeNotebook = null,
+                selectedTheme = AppThemePackage.NAT_FERN,
                 primaryNotebooksLoadState = loadState,
                 primaryStorageUnavailableReason = if (loadState == PrimaryNotebooksLoadState.UNAVAILABLE) {
                     notebookRepository.getRootDirectoryReadOnly().absolutePath
@@ -2349,7 +2363,7 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
-    fun createNotebook(name: String, themeColorId: String = "Dunkelblau", themeMode: String = "auto") {
+    fun createNotebook(name: String, themeColorId: String = AppThemePackage.NAT_FERN.id, themeMode: String = "auto") {
         cancelSearch()
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -2437,48 +2451,68 @@ class MainViewModel @JvmOverloads constructor(
     fun requestDeleteNotebook(notebookId: String) {
         cancelSearch()
         viewModelScope.launch(Dispatchers.IO) {
+            val strings = AppStrings.get(_uiState.value.appLanguage)
             try {
+                val previousActiveId = _uiState.value.activeNotebook?.id
                 val targetName = _uiState.value.allNotebooks.find { it.id == notebookId }?.name
                     ?: notebookRepository.listAllNotebooks().find { it.id == notebookId }?.name
                     ?: NotebookRepository.PLACEHOLDER_NOTEBOOK_NAME
-                val permState = notebookBackupManager.getDeletionPermissionState()
-                if (!permState.isGranted) {
-                    _uiState.update {
-                        it.copy(
-                            deletionPermissionState = permState,
-                            pendingDeletePermissionNotebookName = targetName
-                        )
-                    }
-                    return@launch
-                }
 
                 when (val result = notebookRepository.deleteNotebookWithVerification(notebookId)) {
                     is DeleteNotebookResult.Success -> {
                         val active = notebookRepository.getActiveNotebook()
                         if (active != null) {
-                            activateNotebookInternal(active.id)
+                            activateNotebookInternal(
+                                notebookId = active.id,
+                                keepCurrentResult = (active.id == previousActiveId)
+                            )
                         } else {
                             resetToEmptyPlaceholderState()
+                        }
+                        _uiState.update {
+                            it.copy(
+                                pendingDeletePermissionNotebookName = null,
+                                pendingDeletePrimaryNotebookIds = emptyList()
+                            )
                         }
                     }
                     is DeleteNotebookResult.PermissionRequired -> {
                         _uiState.update {
                             it.copy(
                                 deletionPermissionState = result.state,
-                                pendingDeletePermissionNotebookName = targetName
+                                pendingDeletePermissionNotebookName = targetName,
+                                pendingDeletePrimaryNotebookIds = listOf(notebookId)
                             )
                         }
                     }
                     is DeleteNotebookResult.Failure -> {
-                        val strings = AppStrings.get(_uiState.value.appLanguage)
+                        val refreshedAll = notebookRepository.readAllPrimaryNotebooksOrNull()
+                        val updatedPerm = runCatching { notebookBackupManager.getDeletionPermissionState() }
+                            .getOrDefault(_uiState.value.deletionPermissionState)
                         _uiState.update {
-                            it.copy(deleteNotebookError = strings.deleteNotebookVerificationFailed(result.reason))
+                            it.copy(
+                                allNotebooks = refreshedAll ?: it.allNotebooks,
+                                deletionPermissionState = updatedPerm,
+                                pendingDeletePermissionNotebookName = null,
+                                pendingDeletePrimaryNotebookIds = emptyList(),
+                                deleteNotebookError = strings.deleteNotebookVerificationFailed(result.reason)
+                            )
                         }
                     }
                 }
             } catch (e: Throwable) {
                 Log.e("MainViewModel", "Error deleting notebook $notebookId", e)
-                _uiState.update { it.copy(deleteNotebookError = e.localizedMessage) }
+                val refreshedAll = runCatching { notebookRepository.readAllPrimaryNotebooksOrNull() }.getOrNull()
+                _uiState.update {
+                    it.copy(
+                        allNotebooks = refreshedAll ?: it.allNotebooks,
+                        pendingDeletePermissionNotebookName = null,
+                        pendingDeletePrimaryNotebookIds = emptyList(),
+                        deleteNotebookError = strings.deleteNotebookVerificationFailed(
+                            e.localizedMessage ?: "Unknown error"
+                        )
+                    )
+                }
             }
         }
     }
@@ -2501,18 +2535,34 @@ class MainViewModel @JvmOverloads constructor(
             val ok = notebookBackupManager.grantExternalPrimaryDeletionPermission(treeUri)
             val updated = notebookBackupManager.getDeletionPermissionState()
             val strings = AppStrings.get(_uiState.value.appLanguage)
+            val pendingIds = if (ok && updated.isGranted) {
+                _uiState.value.pendingDeletePrimaryNotebookIds
+            } else {
+                emptyList()
+            }
             _uiState.update {
                 it.copy(
                     deletionPermissionState = updated,
-                    pendingDeletePermissionNotebookName = if (ok && updated.isGranted) null else it.pendingDeletePermissionNotebookName,
-                    deleteNotebookError = if (!ok) strings.deletePermissionWrongFolderError else it.deleteNotebookError
+                    pendingDeletePermissionNotebookName = null,
+                    pendingDeletePrimaryNotebookIds = emptyList(),
+                    deleteNotebookError = if (!ok) strings.deletePermissionWrongFolderError else null
                 )
+            }
+            if (pendingIds.size == 1) {
+                requestDeleteNotebook(pendingIds.first())
+            } else if (pendingIds.size > 1) {
+                deleteSelectedPrimaryNotebooks(pendingIds)
             }
         }
     }
 
     fun dismissDeletePermissionRequiredDialog() {
-        _uiState.update { it.copy(pendingDeletePermissionNotebookName = null) }
+        _uiState.update {
+            it.copy(
+                pendingDeletePermissionNotebookName = null,
+                pendingDeletePrimaryNotebookIds = emptyList()
+            )
+        }
     }
 
     fun dismissDeleteNotebookError() {
@@ -2531,6 +2581,7 @@ class MainViewModel @JvmOverloads constructor(
         cancelSearch()
         viewModelScope.launch(Dispatchers.IO) {
             val strings = AppStrings.get(_uiState.value.appLanguage)
+            val previousActiveId = _uiState.value.activeNotebook?.id
             val permState = notebookBackupManager.getDeletionPermissionState()
             if (!permState.isGranted) {
                 val firstTarget = _uiState.value.allNotebooks.find { it.id == uniqueIds.first() }?.name
@@ -2538,7 +2589,8 @@ class MainViewModel @JvmOverloads constructor(
                 _uiState.update {
                     it.copy(
                         deletionPermissionState = permState,
-                        pendingDeletePermissionNotebookName = firstTarget
+                        pendingDeletePermissionNotebookName = firstTarget,
+                        pendingDeletePrimaryNotebookIds = uniqueIds
                     )
                 }
                 withContext(Dispatchers.Main) {
@@ -2557,8 +2609,9 @@ class MainViewModel @JvmOverloads constructor(
             val failedNames = mutableListOf<String>()
             var missingPermissionState: DeletionPermissionState? = null
             var permissionTargetName: String? = null
+            var remainingPermissionIds: List<String> = emptyList()
 
-            for (id in uniqueIds) {
+            for ((index, id) in uniqueIds.withIndex()) {
                 val nbName = _uiState.value.allNotebooks.find { it.id == id }?.name
                     ?: notebookRepository.listAllNotebooks().find { it.id == id }?.name
                     ?: id
@@ -2567,29 +2620,57 @@ class MainViewModel @JvmOverloads constructor(
                     is DeleteNotebookResult.PermissionRequired -> {
                         missingPermissionState = result.state
                         permissionTargetName = nbName
+                        remainingPermissionIds = uniqueIds.drop(index)
                         break
                     }
-                    is DeleteNotebookResult.Failure -> failedNames.add(nbName)
+                    is DeleteNotebookResult.Failure -> failedNames.add("$nbName (${result.reason})")
                 }
             }
 
-            val active = notebookRepository.getActiveNotebook()
-            if (active != null) {
-                activateNotebookInternal(active.id)
+            if (deletedCount > 0) {
+                val active = notebookRepository.getActiveNotebook()
+                if (active != null) {
+                    activateNotebookInternal(
+                        notebookId = active.id,
+                        keepCurrentResult = (active.id == previousActiveId)
+                    )
+                } else {
+                    resetToEmptyPlaceholderState()
+                }
             } else {
-                resetToEmptyPlaceholderState()
+                val refreshedAll = notebookRepository.readAllPrimaryNotebooksOrNull()
+                val updatedPerm = runCatching { notebookBackupManager.getDeletionPermissionState() }
+                    .getOrDefault(_uiState.value.deletionPermissionState)
+                _uiState.update {
+                    it.copy(
+                        allNotebooks = refreshedAll ?: it.allNotebooks,
+                        deletionPermissionState = updatedPerm
+                    )
+                }
             }
 
             if (missingPermissionState != null) {
                 _uiState.update {
                     it.copy(
                         deletionPermissionState = missingPermissionState,
-                        pendingDeletePermissionNotebookName = permissionTargetName
+                        pendingDeletePermissionNotebookName = permissionTargetName,
+                        pendingDeletePrimaryNotebookIds = remainingPermissionIds
                     )
                 }
             } else if (failedNames.isNotEmpty()) {
                 _uiState.update {
-                    it.copy(deleteNotebookError = strings.deleteNotebookVerificationFailed(failedNames.joinToString(", ")))
+                    it.copy(
+                        pendingDeletePermissionNotebookName = null,
+                        pendingDeletePrimaryNotebookIds = emptyList(),
+                        deleteNotebookError = strings.deleteNotebookVerificationFailed(failedNames.joinToString("; "))
+                    )
+                }
+            } else {
+                _uiState.update {
+                    it.copy(
+                        pendingDeletePermissionNotebookName = null,
+                        pendingDeletePrimaryNotebookIds = emptyList()
+                    )
                 }
             }
 
@@ -2850,15 +2931,28 @@ class MainViewModel @JvmOverloads constructor(
         viewModelScope.launch {
             val result = notebookBackupManager.backupAllNotebooks()
             refreshBackupNotebooks()
+            val strings = AppStrings.get(_uiState.value.appLanguage)
             withContext(Dispatchers.Main) {
-                if (result.totalWritten < 0) {
-                    onResult?.invoke(false, "Interne Speicherung fehlgeschlagen")
-                } else if (result.totalFolders == 0) {
-                    onResult?.invoke(true, "Reserve gesichert")
-                } else if (result.successfulFolders == result.totalFolders) {
-                    onResult?.invoke(true, "${result.totalWritten} fehlende Backups in ${result.successfulFolders} Ordner(n) ergänzt")
+                if (!result.hasSavedNotebooks) {
+                    onResult?.invoke(false, strings.backupNoSavedNotebooksError)
                 } else {
-                    onResult?.invoke(false, "${result.successfulFolders}/${result.totalFolders} Ordner erfolgreich gesichert")
+                    val totalDestinations = 1 + result.totalFolders
+                    val succeededDestinations =
+                        (if (result.primarySucceeded) 1 else 0) + result.successfulFolders
+                    if (succeededDestinations == totalDestinations && result.failedDestinationLabels.isEmpty()) {
+                        onResult?.invoke(true, strings.backupCombinedSuccess(succeededDestinations))
+                    } else {
+                        val failedSummary = result.failedDestinationLabels.joinToString(", ")
+                            .ifBlank { strings.sharedPrimaryLabel }
+                        onResult?.invoke(
+                            false,
+                            strings.backupCombinedPartialFailure(
+                                succeededCount = succeededDestinations,
+                                totalCount = totalDestinations,
+                                failedNames = failedSummary
+                            )
+                        )
+                    }
                 }
             }
         }
@@ -3217,15 +3311,19 @@ class MainViewModel @JvmOverloads constructor(
                         }
                     }
                     is ImportedJsonResult.MultipleNotebooks -> {
-                        withContext(Dispatchers.Main) {
-                            _uiState.value = _uiState.value.copy(
-                                importMultiChoice = ImportMultiChoice(
-                                    packages = result.packages,
-                                    fallbackName = ExportSharingManager.stripNotebookPrefix(
-                                        fileName.removeSuffix(".json").removeSuffix(".JSON")
-                                    ).ifBlank { "Importiertes_Notizbuch" }
+                        if (result.isShieldCombinedBackup) {
+                            importSeparatePackages(result.packages)
+                        } else {
+                            withContext(Dispatchers.Main) {
+                                _uiState.value = _uiState.value.copy(
+                                    importMultiChoice = ImportMultiChoice(
+                                        packages = result.packages,
+                                        fallbackName = ExportSharingManager.stripNotebookPrefix(
+                                            fileName.removeSuffix(".json").removeSuffix(".JSON")
+                                        ).ifBlank { "Importiertes_Notizbuch" }
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
                     is ImportedJsonResult.EmptyOrInvalid -> {
@@ -3372,42 +3470,46 @@ class MainViewModel @JvmOverloads constructor(
     fun executeImportMultiSeparate() {
         val choice = _uiState.value.importMultiChoice ?: return
         viewModelScope.launch(ioDispatcher) {
-            val importedList = notebookRepository.importMultipleNotebooksSeparate(choice.packages)
-            val active = notebookRepository.getActiveNotebook() ?: importedList.firstOrNull()
-            val activeHistory = notebookRepository.loadActiveHistory()
-            repository.reloadRoomWithItems(activeHistory)
-            if (externalStorage.hasFolderUri()) {
-                externalStorage.saveHistory(activeHistory)
-            }
-            val updatedAll = notebookRepository.listAllNotebooks()
-            val backupSnapshot = runCatching { notebookBackupManager.scanBackupSnapshot() }.getOrNull()
-            withContext(Dispatchers.Main) {
-                val promptKey = if (active != null && (!apiKeyManager.isKeyConfigured() || importedList.any { it.settings.selectedProvider.isNotBlank() })) {
-                    PostImportApiKeyPrompt(
-                        notebookName = active.name,
-                        provider = active.settings.selectedProvider,
-                        modelId = active.settings.selectedModel
-                    )
-                } else null
+            importSeparatePackages(choice.packages)
+        }
+    }
 
-                _uiState.value = _uiState.value.copy(
-                    importMultiChoice = null,
-                    allNotebooks = updatedAll,
-                    activeNotebook = active,
-                    primaryNotebooksLoadState = PrimaryNotebooksLoadState.LOADED,
-                    primaryStorageUnavailableReason = null,
-                    pendingFirstSearchResult = null,
-                    showFirstSearchNameDialog = false,
-                    firstSearchNameError = null,
-                    backupNotebooks = backupSnapshot?.allEntries ?: _uiState.value.backupNotebooks,
-                    externalFolderScans = backupSnapshot?.externalFolderScans ?: _uiState.value.externalFolderScans,
-                    selectedTheme = active?.let { AppThemePackage.fromId(it.settings.themeColorId) } ?: _uiState.value.selectedTheme,
-                    themeMode = active?.settings?.themeMode ?: _uiState.value.themeMode,
-                    appLanguage = active?.settings?.appLanguage ?: _uiState.value.appLanguage,
-                    importStatusMessage = "${importedList.size} Notizbücher erfolgreich importiert!",
-                    postImportApiKeyPrompt = promptKey
+    private suspend fun importSeparatePackages(packages: List<ImportedNotebookPackage>) {
+        val importedList = notebookRepository.importMultipleNotebooksSeparate(packages)
+        val active = notebookRepository.getActiveNotebook() ?: importedList.firstOrNull()
+        val activeHistory = notebookRepository.loadActiveHistory()
+        repository.reloadRoomWithItems(activeHistory)
+        if (externalStorage.hasFolderUri()) {
+            externalStorage.saveHistory(activeHistory)
+        }
+        val updatedAll = notebookRepository.listAllNotebooks()
+        val backupSnapshot = runCatching { notebookBackupManager.scanBackupSnapshot() }.getOrNull()
+        withContext(Dispatchers.Main) {
+            val promptKey = if (active != null && (!apiKeyManager.isKeyConfigured() || importedList.any { it.settings.selectedProvider.isNotBlank() })) {
+                PostImportApiKeyPrompt(
+                    notebookName = active.name,
+                    provider = active.settings.selectedProvider,
+                    modelId = active.settings.selectedModel
                 )
-            }
+            } else null
+
+            _uiState.value = _uiState.value.copy(
+                importMultiChoice = null,
+                allNotebooks = updatedAll,
+                activeNotebook = active,
+                primaryNotebooksLoadState = PrimaryNotebooksLoadState.LOADED,
+                primaryStorageUnavailableReason = null,
+                pendingFirstSearchResult = null,
+                showFirstSearchNameDialog = false,
+                firstSearchNameError = null,
+                backupNotebooks = backupSnapshot?.allEntries ?: _uiState.value.backupNotebooks,
+                externalFolderScans = backupSnapshot?.externalFolderScans ?: _uiState.value.externalFolderScans,
+                selectedTheme = active?.let { AppThemePackage.fromId(it.settings.themeColorId) } ?: _uiState.value.selectedTheme,
+                themeMode = active?.settings?.themeMode ?: _uiState.value.themeMode,
+                appLanguage = active?.settings?.appLanguage ?: _uiState.value.appLanguage,
+                importStatusMessage = "${importedList.size} Notizbücher erfolgreich importiert!",
+                postImportApiKeyPrompt = promptKey
+            )
         }
     }
 

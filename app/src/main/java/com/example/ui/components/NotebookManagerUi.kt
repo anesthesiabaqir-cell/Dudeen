@@ -1051,7 +1051,7 @@ private fun NotebooksWorkspaceSection(
         // Compact Horizontal Quick-Action Strip (New Book | JSON Import)
         Row(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             QuickActionPillCard(
@@ -1817,13 +1817,13 @@ private fun QuickActionPillCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 8.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             Box(
                 modifier = Modifier
-                    .size(30.dp)
+                    .size(26.dp)
                     .clip(CircleShape)
                     .background(palette.secondaryContainer)
                     .border(1.dp, palette.primary.copy(alpha = 0.45f), CircleShape),
@@ -1833,15 +1833,18 @@ private fun QuickActionPillCard(
                     imageVector = icon,
                     contentDescription = label,
                     tint = palette.primary,
-                    modifier = Modifier.size(16.dp)
+                    modifier = Modifier.size(14.dp)
                 )
             }
-            AutoSizingText(
+            Text(
                 text = label,
-                maxFontSize = 13.sp,
-                minFontSize = 10.sp,
+                fontSize = 11.sp,
+                lineHeight = 13.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = palette.onSurface,
+                maxLines = 2,
+                softWrap = true,
+                overflow = TextOverflow.Visible,
                 modifier = Modifier.weight(1f)
             )
         }

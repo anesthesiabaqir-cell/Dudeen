@@ -9,7 +9,7 @@ import org.json.JSONObject
 data class NotebookSettings(
     val notebookId: String = "",
     val notebookName: String = "Deklo",
-    val themeColorId: String = "Dunkelblau",
+    val themeColorId: String = "nat_fern",
     val themeMode: String = "auto", // "auto", "light", "dark"
     val selectedProvider: String = "GEMINI",
     val selectedModel: String = "",
@@ -117,7 +117,9 @@ data class NotebookSettings(
                     NotebookSettings(
                         notebookId = obj.optString("notebookId", obj.optString("notebook_id", "")),
                         notebookName = fallbackName,
-                        themeColorId = obj.optString("themeColorId", "Schiefer"),
+                        themeColorId = obj.optString("themeColorId", "")
+                            .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                            ?: "nat_fern",
                         themeMode = obj.optString("themeMode", "auto"),
                         selectedProvider = obj.optString("selectedProvider", "GEMINI"),
                         selectedModel = obj.optString("selectedModel", ""),
@@ -148,8 +150,11 @@ data class NotebookSettings(
                 val notebookName = root.optString("notebookName", fallbackName)
 
                 val themeObj = root.optJSONObject("theme")
-                val themeColorId = themeObj?.optString("selectedColor", "Schiefer")
-                    ?: root.optString("themeColorId", "Schiefer")
+                val themeColorId = themeObj?.optString("selectedColor", "")
+                    ?.takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                    ?: root.optString("themeColorId", "")
+                        .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                    ?: "nat_fern"
                 val themeMode = themeObj?.optString("themeMode", "auto")
                     ?: root.optString("themeMode", "auto")
 

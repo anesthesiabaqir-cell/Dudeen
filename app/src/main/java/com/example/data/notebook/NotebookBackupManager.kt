@@ -42,7 +42,18 @@ data class BackupFolder(
 data class BackupResult(
     val totalWritten: Int,
     val successfulFolders: Int,
-    val totalFolders: Int
+    val totalFolders: Int,
+    val primarySucceeded: Boolean = true,
+    val hasSavedNotebooks: Boolean = true,
+    val failedDestinationLabels: List<String> = emptyList()
+)
+
+data class ExternalCombinedShieldRecord(
+    val fileName: String,
+    val lastModified: Long,
+    val rawText: String,
+    val sourceLabel: String,
+    val sourceFolderUri: String?
 )
 
 /**
@@ -386,16 +397,12 @@ class NotebookBackupManager(
             .commit()
     }
 
+    fun hasExternalPrimaryFolder(): Boolean = _backupFolders.value.any { it.isPrimary }
+
     fun getDeletionPermissionState(): DeletionPermissionState {
         val activePrimary = _backupFolders.value.find { it.isPrimary }
         if (activePrimary == null) {
-            val expectedRoot = notebookRepository.getRootDirectoryReadOnly().absolutePath
-            val grantedPath = prefs.getString(KEY_APP_OWNED_GRANTED_ROOT_PATH, null)
-            val isDirOk = runCatching {
-                val rootDir = notebookRepository.getRootDirectory()
-                rootDir.exists() && rootDir.isDirectory && rootDir.canWrite()
-            }.getOrDefault(false)
-            val isGranted = grantedPath != null && grantedPath == expectedRoot && isDirOk
+            val isGranted = notebookRepository.isDefaultPrimaryStorageWritable()
             return DeletionPermissionState(
                 isGranted = isGranted,
                 storageType = PrimaryStorageType.APP_OWNED,
@@ -404,7 +411,6 @@ class NotebookBackupManager(
             )
         }
 
-        val grantedUriStr = prefs.getString(KEY_EXTERNAL_SAF_GRANTED_TREE_URI, null)
         val hasPersistedGrant = if (activePrimary.uri.scheme == "file") {
             true
         } else {
@@ -415,10 +421,7 @@ class NotebookBackupManager(
             }.getOrDefault(false)
         }
         val reachable = isFolderReachableReadOnly(activePrimary, requireWrite = true)
-        val isGranted = grantedUriStr != null &&
-            grantedUriStr == activePrimary.uriString &&
-            hasPersistedGrant &&
-            reachable
+        val isGranted = hasPersistedGrant && reachable
         return DeletionPermissionState(
             isGranted = isGranted,
             storageType = PrimaryStorageType.EXTERNAL_SAF,
@@ -469,94 +472,113 @@ class NotebookBackupManager(
         }.getOrDefault(false)
         if (!writable) return false
 
+        val newUriStr = treeUri.toString()
+        val updatedFolders = _backupFolders.value.map { folder ->
+            if (folder.isPrimary) {
+                folder.copy(
+                    uriString = newUriStr,
+                    isReachable = true,
+                    lastErrorMessage = null
+                )
+            } else {
+                folder
+            }
+        }
+        saveFoldersToPrefs(updatedFolders)
+
         prefs.edit()
-            .putString(KEY_EXTERNAL_SAF_GRANTED_TREE_URI, activePrimary.uriString)
+            .putString(KEY_EXTERNAL_SAF_GRANTED_TREE_URI, newUriStr)
             .remove(KEY_APP_OWNED_GRANTED_ROOT_PATH)
             .commit()
         return true
     }
 
-    fun deletePrimaryNotebookInExternalFolder(notebookId: String, notebookName: String): Boolean {
-        val primary = _backupFolders.value.find { it.isPrimary } ?: return true
-        if (!getDeletionPermissionState().isGranted) return false
-        if (!isFolderReachableReadOnly(primary, requireWrite = true)) return false
-
-        val cleanDeleted = ExportSharingManager.stripNotebookPrefix(notebookName).ifBlank { "Notizbuch" }
-        val prefixedFileName = ExportSharingManager.buildNotebookFileName(cleanDeleted, defaultName = "Notizbuch")
-        val legacyFileName = "${ExportSharingManager.sanitizeFileName(cleanDeleted, defaultName = "Notizbuch")}.json"
-
-        prefs.edit()
-            .remove(pendingKey(primary, prefixedFileName))
-            .remove(pendingKey(primary, notebookName))
-            .commit()
+    /**
+     * Physically deletes ONLY the live notebook file(s) matching immutable [notebookId]
+     * inside the configured external Primary folder (`Notebooks/` or root).
+     * Never matches by display name, never deletes `Deklo_Shield_Backup.json`,
+     * never deletes the folder itself or any other notebook.
+     */
+    fun deletePrimaryNotebookInExternalFolderWithStatus(notebookId: String): DeleteNotebookResult {
+        val primary = _backupFolders.value.find { it.isPrimary } ?: return DeleteNotebookResult.Success
+        val permState = getDeletionPermissionState()
+        if (!permState.isGranted) {
+            return DeleteNotebookResult.PermissionRequired(permState)
+        }
 
         return try {
             if (primary.uri.scheme == "file") {
-                val dir = java.io.File(primary.uri.path ?: return false)
+                val dir = java.io.File(primary.uri.path ?: return DeleteNotebookResult.Failure("Ungültiger Primärpfad"))
+                if (!dir.exists() || !dir.isDirectory || !dir.canWrite()) {
+                    return DeleteNotebookResult.PermissionRequired(permState.copy(isGranted = false))
+                }
                 val nbSub = java.io.File(dir, ExportSharingManager.SUBFOLDER_NOTEBOOKS)
-                var allRemoved = true
                 for (scanDir in listOf(nbSub, dir)) {
                     if (!scanDir.exists() || !scanDir.isDirectory) continue
-                    scanDir.listFiles()?.forEach { file ->
-                        if (!file.isFile || !file.name.endsWith(".json", ignoreCase = true)) return@forEach
-                        val matchesId = runCatching {
-                            val txt = file.readText(Charsets.UTF_8).trim()
-                            if (txt.startsWith("{")) {
-                                val root = JSONObject(txt)
-                                val fid = root.optString("notebook_id", "").ifBlank {
-                                    root.optJSONObject("settings")?.optString("notebookId", "").orEmpty()
-                                }
-                                fid.isNotBlank() && fid == notebookId
-                            } else false
-                        }.getOrDefault(false)
-                        val matchesName = file.name.equals(prefixedFileName, ignoreCase = true) ||
-                            file.name.equals(legacyFileName, ignoreCase = true)
-                        if (matchesId || matchesName) {
-                            if (!file.delete() && file.exists()) {
-                                allRemoved = false
+                    val files = scanDir.listFiles() ?: continue
+                    for (file in files) {
+                        if (!file.isFile ||
+                            !file.name.endsWith(".json", ignoreCase = true) ||
+                            file.name.startsWith(".") ||
+                            NotebookRepository.isCombinedShieldBackupFileName(file.name) ||
+                            file.name.equals(NotebookRepository.HISTORY_FILE_NAME, ignoreCase = true) ||
+                            file.name.equals(NotebookRepository.SETTINGS_FILE_NAME, ignoreCase = true)
+                        ) continue
+                        val fileId = runCatching {
+                            NotebookRepository.extractSingleLiveNotebookId(file.readText(Charsets.UTF_8))
+                        }.getOrDefault("")
+                        if (fileId.isNotBlank() && fileId == notebookId) {
+                            if (!file.delete() || file.exists()) {
+                                return DeleteNotebookResult.Failure("Notizbuchdatei ${file.name} konnte nicht gelöscht werden")
                             }
+                            prefs.edit().remove(pendingKey(primary, file.name)).commit()
                         }
                     }
                 }
-                allRemoved
+                DeleteNotebookResult.Success
             } else {
-                val docDir = DocumentFile.fromTreeUri(context, primary.uri) ?: return false
-                if (!docDir.exists() || !docDir.canWrite()) return false
+                val docDir = DocumentFile.fromTreeUri(context, primary.uri)
+                    ?: return DeleteNotebookResult.PermissionRequired(permState.copy(isGranted = false))
+                if (!docDir.exists() || !docDir.isDirectory || !docDir.canWrite()) {
+                    return DeleteNotebookResult.PermissionRequired(permState.copy(isGranted = false))
+                }
                 val nbSub = docDir.findFile(ExportSharingManager.SUBFOLDER_NOTEBOOKS)
-                var allRemoved = true
                 for (scanDoc in listOfNotNull(nbSub, docDir)) {
                     val docs = try { scanDoc.listFiles() } catch (_: Exception) { emptyArray() }
                     for (doc in docs) {
                         val name = doc.name ?: continue
-                        if (!doc.isFile || !name.endsWith(".json", ignoreCase = true)) continue
-                        val matchesId = runCatching {
+                        if (!doc.isFile ||
+                            !name.endsWith(".json", ignoreCase = true) ||
+                            name.startsWith(".") ||
+                            NotebookRepository.isCombinedShieldBackupFileName(name) ||
+                            name.equals(NotebookRepository.HISTORY_FILE_NAME, ignoreCase = true) ||
+                            name.equals(NotebookRepository.SETTINGS_FILE_NAME, ignoreCase = true)
+                        ) continue
+                        val fileId = runCatching {
                             val txt = context.contentResolver.openInputStream(doc.uri)
                                 ?.bufferedReader(Charsets.UTF_8)
                                 ?.use { it.readText() }
-                                ?.trim().orEmpty()
-                            if (txt.startsWith("{")) {
-                                val root = JSONObject(txt)
-                                val fid = root.optString("notebook_id", "").ifBlank {
-                                    root.optJSONObject("settings")?.optString("notebookId", "").orEmpty()
-                                }
-                                fid.isNotBlank() && fid == notebookId
-                            } else false
-                        }.getOrDefault(false)
-                        val matchesName = name.equals(prefixedFileName, ignoreCase = true) ||
-                            name.equals(legacyFileName, ignoreCase = true)
-                        if (matchesId || matchesName) {
-                            if (!doc.delete() && doc.exists()) {
-                                allRemoved = false
+                                .orEmpty()
+                            NotebookRepository.extractSingleLiveNotebookId(txt)
+                        }.getOrDefault("")
+                        if (fileId.isNotBlank() && fileId == notebookId) {
+                            if (!doc.delete() || doc.exists()) {
+                                return DeleteNotebookResult.Failure("Notizbuchdatei $name konnte nicht gelöscht werden")
                             }
+                            prefs.edit().remove(pendingKey(primary, name)).commit()
                         }
                     }
                 }
-                allRemoved
+                DeleteNotebookResult.Success
             }
         } catch (e: Exception) {
-            Log.e(TAG, "Error deleting notebook $notebookName from external primary folder", e)
-            false
+            Log.e(TAG, "Error deleting notebook $notebookId from external primary folder", e)
+            DeleteNotebookResult.Failure(e.localizedMessage ?: "Löschfehler im Primärordner")
         }
+    }
+
+    fun deletePrimaryNotebookInExternalFolder(notebookId: String, notebookName: String): Boolean {
+        return deletePrimaryNotebookInExternalFolderWithStatus(notebookId) is DeleteNotebookResult.Success
     }
 
     /**
@@ -782,6 +804,7 @@ class NotebookBackupManager(
      * Seamlessly supports both the new `Notebooks/Notebook_<Name>.json` layout and legacy `<Name>.json` files.
      */
     private fun notebookDocument(folder: BackupFolder, fileName: String, create: Boolean): DocumentFile? {
+        if (NotebookRepository.isCombinedShieldBackupFileName(fileName)) return null
         val root = getDocumentDir(context, folder.uri)
             ?: throw java.io.IOException("Cannot open ${folder.displayName}")
         check(root.exists() && root.canRead()) { "Cannot read ${folder.displayName}" }
@@ -1416,18 +1439,18 @@ class NotebookBackupManager(
                 for (dir in listOf(sub, root)) {
                     if (!dir.exists() || !dir.isDirectory) continue
                     for (candidate in listOf(prefixed, legacy).distinct()) {
+                        if (NotebookRepository.isCombinedShieldBackupFileName(candidate)) continue
                         val f = java.io.File(dir, candidate)
                         if (f.exists() && f.isFile && f.length() > 0L) return true
                     }
-                    dir.listFiles { f -> f.isFile && f.name.endsWith(".json", ignoreCase = true) }?.forEach { f ->
+                    dir.listFiles { f ->
+                        f.isFile &&
+                            f.name.endsWith(".json", ignoreCase = true) &&
+                            !f.name.startsWith(".") &&
+                            !NotebookRepository.isCombinedShieldBackupFileName(f.name)
+                    }?.forEach { f ->
                         val fid = runCatching {
-                            val t = f.readText(Charsets.UTF_8).trim()
-                            if (t.startsWith("{")) {
-                                val r = JSONObject(t)
-                                r.optString("notebook_id", "").ifBlank {
-                                    r.optJSONObject("settings")?.optString("notebookId", "").orEmpty()
-                                }
-                            } else ""
+                            NotebookRepository.extractSingleLiveNotebookId(f.readText(Charsets.UTF_8))
                         }.getOrDefault("")
                         if (fid.isNotBlank() && fid == notebookId) return true
                     }
@@ -1439,6 +1462,7 @@ class NotebookBackupManager(
                     else root.findFile(ExportSharingManager.SUBFOLDER_NOTEBOOKS)
                 for (dir in listOfNotNull(sub, root).distinctBy { it.uri }) {
                     for (candidate in listOf(prefixed, legacy).distinct()) {
+                        if (NotebookRepository.isCombinedShieldBackupFileName(candidate)) continue
                         val doc = dir.findFile(candidate)
                         if (doc != null && doc.exists() && doc.isFile) return true
                     }
@@ -1451,81 +1475,291 @@ class NotebookBackupManager(
     }
 
     /**
-     * Manual "Jetzt sichern" (Backup Now):
-     * - Creates ONLY missing notebook backups in RESERVE (Shield) and reachable non-primary BACKUP folders.
-     * - NEVER overwrites existing backups.
-     * - NEVER touches PRIMARY storage.
+     * Safely writes ONE combined Shield backup (`Deklo_Shield_Backup.json`) at the root of [folder].
+     * Uses staged write + JSON validation so failures never destroy an existing valid backup.
      */
-    private fun backupAllNotebooksInternal(replay: Boolean = false): BackupResult = synchronized(notebookRepository) {
-        val folders = _backupFolders.value
-        val nonPrimaryFolders = folders.filter { !it.isPrimary }
-        val allNotebooks = notebookRepository.listAllNotebooks()
-
-        var totalWritten = 0
-        // 1. Seed missing backups into RESERVE (Shield) without overwriting existing ones
-        for (book in allNotebooks) {
-            if (!notebookRepository.hasSystemBackupForNotebook(book.id)) {
-                val localWords = notebookRepository.loadNotebookHistoryLocalOnly(book.id)
-                if (notebookRepository.saveSystemBackupHistory(book.id, localWords)) {
-                    totalWritten++
+    fun writeCombinedShieldJsonSafelyToFolder(folder: BackupFolder, jsonContent: String): Boolean {
+        if (!NotebookRepository.isCombinedShieldBackupJson(jsonContent)) return false
+        return try {
+            if (folder.uri.scheme == "file") {
+                val dirPath = folder.uri.path ?: return false
+                val dir = java.io.File(dirPath)
+                if (!dir.exists() || !dir.isDirectory || !dir.canWrite()) return false
+                val targetFile = java.io.File(dir, NotebookRepository.COMBINED_SHIELD_FILE_NAME)
+                notebookRepository.writeCombinedShieldJsonSafelyToLocalFile(targetFile, jsonContent)
+            } else {
+                val hasPerm = context.contentResolver.persistedUriPermissions.any {
+                    it.uri == folder.uri && it.isReadPermission && it.isWritePermission
                 }
+                if (!hasPerm) return false
+                val docDir = DocumentFile.fromTreeUri(context, folder.uri) ?: return false
+                if (!docDir.exists() || !docDir.isDirectory || !docDir.canWrite()) return false
+
+                // Stage into temporary file and verify readability/validity before touching existing backup
+                val tempName = ".deklo_shield_tmp_${System.currentTimeMillis()}.json"
+                val tempDoc = docDir.createFile("application/json", tempName) ?: return false
+                val bytes = jsonContent.toByteArray(Charsets.UTF_8)
+                val tempWrote = runCatching {
+                    context.contentResolver.openOutputStream(tempDoc.uri, "wt")?.use { out ->
+                        out.write(bytes)
+                        out.flush()
+                        true
+                    } ?: false
+                }.getOrDefault(false)
+                val tempVerified = tempWrote && runCatching {
+                    val readBack = context.contentResolver.openInputStream(tempDoc.uri)
+                        ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                    NotebookRepository.isCombinedShieldBackupJson(readBack)
+                }.getOrDefault(false)
+
+                if (!tempVerified) {
+                    runCatching { tempDoc.delete() }
+                    return false
+                }
+
+                val existingTarget = docDir.findFile(NotebookRepository.COMBINED_SHIELD_FILE_NAME)
+                if (existingTarget == null) {
+                    if (runCatching { tempDoc.renameTo(NotebookRepository.COMBINED_SHIELD_FILE_NAME) }.getOrDefault(false)) {
+                        val finalDoc = docDir.findFile(NotebookRepository.COMBINED_SHIELD_FILE_NAME) ?: tempDoc
+                        val finalOk = runCatching {
+                            val checkText = context.contentResolver.openInputStream(finalDoc.uri)
+                                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                            NotebookRepository.isCombinedShieldBackupJson(checkText)
+                        }.getOrDefault(false)
+                        if (finalOk) return true
+                    }
+                    // Fallback if provider does not support renameTo
+                    val createdTarget = docDir.createFile("application/json", NotebookRepository.COMBINED_SHIELD_FILE_NAME)
+                    val fallbackOk = if (createdTarget != null) {
+                        val w = runCatching {
+                            context.contentResolver.openOutputStream(createdTarget.uri, "wt")?.use { out ->
+                                out.write(bytes)
+                                out.flush()
+                                true
+                            } ?: false
+                        }.getOrDefault(false)
+                        w && runCatching {
+                            val checkText = context.contentResolver.openInputStream(createdTarget.uri)
+                                ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                            NotebookRepository.isCombinedShieldBackupJson(checkText)
+                        }.getOrDefault(false)
+                    } else false
+                    runCatching { tempDoc.delete() }
+                    return fallbackOk
+                }
+
+                // Preserve prior valid backup in memory in case overwriting fails
+                val previousValidText = runCatching {
+                    context.contentResolver.openInputStream(existingTarget.uri)
+                        ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+                }.getOrNull()?.takeIf { NotebookRepository.isCombinedShieldBackupJson(it) }
+
+                val overwroteOk = runCatching {
+                    context.contentResolver.openOutputStream(existingTarget.uri, "wt")?.use { out ->
+                        out.write(bytes)
+                        out.flush()
+                        true
+                    } ?: false
+                }.getOrDefault(false)
+                val targetVerified = overwroteOk && runCatching {
+                    val checkText = context.contentResolver.openInputStream(existingTarget.uri)
+                        ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
+                    NotebookRepository.isCombinedShieldBackupJson(checkText)
+                }.getOrDefault(false)
+
+                if (!targetVerified && previousValidText != null) {
+                    runCatching {
+                        context.contentResolver.openOutputStream(existingTarget.uri, "wt")?.use { out ->
+                            out.write(previousValidText.toByteArray(Charsets.UTF_8))
+                            out.flush()
+                        }
+                    }
+                }
+                runCatching { tempDoc.delete() }
+                targetVerified
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "Combined Shield safe SAF write failed in ${folder.displayName}: ${e.message}")
+            false
+        }
+    }
+
+    fun writeCombinedShieldToExternalPrimaryOnly(jsonContent: String): Boolean {
+        val folders = _backupFolders.value
+        val primaryIndex = folders.indexOfFirst { it.isPrimary }
+        if (primaryIndex < 0) return false
+        val primaryFolder = folders[primaryIndex]
+        val ok = writeCombinedShieldJsonSafelyToFolder(primaryFolder, jsonContent)
+        val updated = folders.toMutableList()
+        updated[primaryIndex] = if (ok) {
+            primaryFolder.copy(
+                isReachable = true,
+                lastBackupTimestamp = System.currentTimeMillis(),
+                lastErrorMessage = null
+            )
+        } else {
+            primaryFolder.copy(
+                isReachable = isFolderReachableReadOnly(primaryFolder, requireWrite = true),
+                lastErrorMessage = "Shield-Backup fehlgeschlagen"
+            )
+        }
+        saveFoldersToPrefs(updated)
+        return ok
+    }
+
+    /**
+     * Strictly read-only scan of `Deklo_Shield_Backup.json` across all registered Primary and Backup folders.
+     */
+    fun readCombinedShieldRecordsFromRegisteredFolders(): List<ExternalCombinedShieldRecord> {
+        val folders = _backupFolders.value
+        if (folders.isEmpty()) return emptyList()
+        val out = mutableListOf<ExternalCombinedShieldRecord>()
+        for (folder in folders) {
+            if (!isFolderReachableReadOnly(folder, requireWrite = false)) continue
+            try {
+                if (folder.uri.scheme == "file") {
+                    val root = java.io.File(folder.uri.path ?: continue)
+                    val sub = java.io.File(root, ExportSharingManager.SUBFOLDER_NOTEBOOKS)
+                    val candidates = listOf(
+                        java.io.File(root, NotebookRepository.COMBINED_SHIELD_FILE_NAME),
+                        java.io.File(sub, NotebookRepository.COMBINED_SHIELD_FILE_NAME)
+                    )
+                    val target = candidates.firstOrNull { it.exists() && it.isFile && it.length() > 0L } ?: continue
+                    val raw = target.readText(Charsets.UTF_8).trim()
+                    if (NotebookRepository.isCombinedShieldBackupJson(raw)) {
+                        out.add(
+                            ExternalCombinedShieldRecord(
+                                fileName = target.name,
+                                lastModified = target.lastModified(),
+                                rawText = raw,
+                                sourceLabel = shortenPathMiddle(folder.displayName, 24),
+                                sourceFolderUri = folder.uriString
+                            )
+                        )
+                    }
+                } else {
+                    val docDir = getDocumentDirReadOnly(context, folder.uri) ?: continue
+                    val sub = docDir.findFile(ExportSharingManager.SUBFOLDER_NOTEBOOKS)
+                    val targetDoc = docDir.findFile(NotebookRepository.COMBINED_SHIELD_FILE_NAME)
+                        ?: sub?.findFile(NotebookRepository.COMBINED_SHIELD_FILE_NAME)
+                        ?: continue
+                    if (!targetDoc.isFile) continue
+                    val raw = context.contentResolver.openInputStream(targetDoc.uri)
+                        ?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }?.trim().orEmpty()
+                    if (NotebookRepository.isCombinedShieldBackupJson(raw)) {
+                        out.add(
+                            ExternalCombinedShieldRecord(
+                                fileName = targetDoc.name ?: NotebookRepository.COMBINED_SHIELD_FILE_NAME,
+                                lastModified = targetDoc.lastModified(),
+                                rawText = raw,
+                                sourceLabel = shortenPathMiddle(folder.displayName, 24),
+                                sourceFolderUri = folder.uriString
+                            )
+                        )
+                    }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Read-only combined Shield scan note for ${folder.displayName}: ${e.message}")
             }
         }
+        return out
+    }
 
-        // 2. Seed missing backups into non-primary BACKUP folders only (never overwrite existing backups, never touch PRIMARY)
-        var successfulFolders = 0
+    /**
+     * Manual "Jetzt sichern" (Backup Now):
+     * - Builds ONE combined Shield JSON (`Deklo_Shield_Backup.json`) containing every saved Primary notebook
+     *   (active, inactive, and saved 0-word notebooks; excluding Deklo placeholder and backup-only notebooks).
+     * - Writes ONE copy in the configured Primary folder and ONE copy in each added external Backup folder.
+     * - Never creates per-notebook JSON files, never creates a separate Shield directory, and never deletes existing backups.
+     */
+    private fun backupAllNotebooksInternal(replay: Boolean = false): BackupResult = synchronized(notebookRepository) {
+        val combinedJson = notebookRepository.buildCombinedShieldBackupJsonString()
+            ?: return BackupResult(
+                totalWritten = 0,
+                successfulFolders = 0,
+                totalFolders = 0,
+                primarySucceeded = false,
+                hasSavedNotebooks = false,
+                failedDestinationLabels = emptyList()
+            )
+
+        val folders = _backupFolders.value
+        val nonPrimaryFolders = folders.filter { !it.isPrimary }
         val updatedFolders = folders.toMutableList()
-        var hasChanges = false
+        var foldersChanged = false
+        val failedDestinations = mutableListOf<String>()
+        var totalWritten = 0
 
+        // 1. Write ONE copy into configured Primary folder (external Primary if set, else default Primary)
+        val externalPrimaryIndex = updatedFolders.indexOfFirst { it.isPrimary }
+        val primarySucceeded = if (externalPrimaryIndex >= 0) {
+            val primaryFolder = updatedFolders[externalPrimaryIndex]
+            val ok = writeCombinedShieldJsonSafelyToFolder(primaryFolder, combinedJson)
+            updatedFolders[externalPrimaryIndex] = if (ok) {
+                totalWritten++
+                primaryFolder.copy(
+                    isReachable = true,
+                    lastBackupTimestamp = System.currentTimeMillis(),
+                    lastErrorMessage = null
+                )
+            } else {
+                failedDestinations.add(primaryFolder.displayName)
+                primaryFolder.copy(
+                    isReachable = isFolderReachableReadOnly(primaryFolder, requireWrite = true),
+                    lastErrorMessage = "Shield-Backup fehlgeschlagen"
+                )
+            }
+            foldersChanged = true
+            ok
+        } else {
+            val localPrimaryFile = java.io.File(
+                notebookRepository.getNotebooksDirectory(),
+                NotebookRepository.COMBINED_SHIELD_FILE_NAME
+            )
+            val ok = notebookRepository.writeCombinedShieldJsonSafelyToLocalFile(localPrimaryFile, combinedJson)
+            if (ok) {
+                totalWritten++
+            } else {
+                failedDestinations.add("Primary")
+            }
+            ok
+        }
+
+        // 2. Write ONE copy into each added external Backup folder (!isPrimary)
+        var successfulExternalFolders = 0
         for (i in updatedFolders.indices) {
             val folder = updatedFolders[i]
             if (folder.isPrimary) continue
-            try {
-                val docDir = getDocumentDir(context, folder.uri)
-                if (docDir == null || !docDir.exists() || !docDir.canWrite()) {
-                    updatedFolders[i] = folder.copy(isReachable = false, lastErrorMessage = "Ordner nicht erreichbar")
-                    hasChanges = true
-                    continue
-                }
-
-                var folderSatisfied = 0
-                for (nb in allNotebooks) {
-                    val fileName = ExportSharingManager.buildNotebookFileName(nb.name, defaultName = "Notizbuch")
-                    if (hasBackupFileInFolder(folder, nb.id, fileName)) {
-                        folderSatisfied++
-                        continue
-                    }
-                    val localWords = notebookRepository.loadNotebookHistoryLocalOnly(nb.id)
-                    val jsonString = notebookRepository.buildNotebookJsonString(nb.id, localWords)
-                    if (writeNotebookJsonToFolder(folder, fileName, jsonString)) {
-                        folderSatisfied++
-                        totalWritten++
-                    }
-                }
-
-                val complete = folderSatisfied == allNotebooks.size
-                if (complete) successfulFolders++
+            val ok = writeCombinedShieldJsonSafelyToFolder(folder, combinedJson)
+            if (ok) {
+                successfulExternalFolders++
+                totalWritten++
                 updatedFolders[i] = folder.copy(
-                    isReachable = complete,
-                    lastBackupTimestamp = if (complete) System.currentTimeMillis() else folder.lastBackupTimestamp,
-                    lastErrorMessage = if (complete) null else "Schreibfehler"
+                    isReachable = true,
+                    lastBackupTimestamp = System.currentTimeMillis(),
+                    lastErrorMessage = null
                 )
-                hasChanges = true
-            } catch (e: Exception) {
-                Log.e(TAG, "Error backing up to folder ${folder.displayName}", e)
-                updatedFolders[i] = folder.copy(isReachable = false, lastErrorMessage = e.localizedMessage)
-                hasChanges = true
+            } else {
+                failedDestinations.add(folder.displayName)
+                updatedFolders[i] = folder.copy(
+                    isReachable = isFolderReachableReadOnly(folder, requireWrite = true),
+                    lastErrorMessage = "Shield-Backup fehlgeschlagen"
+                )
             }
+            foldersChanged = true
         }
 
-        if (hasChanges) {
+        if (foldersChanged) {
             saveFoldersToPrefs(updatedFolders)
         }
 
         return BackupResult(
             totalWritten = totalWritten,
-            successfulFolders = successfulFolders,
-            totalFolders = nonPrimaryFolders.size
+            successfulFolders = successfulExternalFolders,
+            totalFolders = nonPrimaryFolders.size,
+            primarySucceeded = primarySucceeded,
+            hasSavedNotebooks = true,
+            failedDestinationLabels = failedDestinations
         )
     }
 
@@ -1635,11 +1869,15 @@ class NotebookBackupManager(
                     )
                 )
 
-                val allSystemBackupsOk = notebookStates.all { it.systemBackupOk }
+                val allSystemBackupsOk = if (notebookStates.isEmpty()) {
+                    true
+                } else {
+                    notebookRepository.writeCombinedShieldToConfiguredPrimaryOnly(roomItems)
+                }
                 targetResults.add(
                     SyncTargetResult(
                         targetType = SyncTargetType.SYSTEM_BACKUPS,
-                        displayName = NotebookRepository.SHIELD_BACKUPS_DIR_NAME,
+                        displayName = NotebookRepository.COMBINED_SHIELD_FILE_NAME,
                         syncedItemCount = notebookStates.sumOf { it.backupItems.size },
                         notebookCount = notebookStates.size,
                         succeeded = allSystemBackupsOk,
@@ -1913,7 +2151,9 @@ class NotebookBackupManager(
                             displayName = o.optString("displayName"),
                             wordCount = o.optInt("wordCount", 0),
                             lastModified = o.optLong("lastModified", 0L),
-                            themeColorId = o.optString("themeColorId", "Dunkelblau"),
+                            themeColorId = o.optString("themeColorId", "")
+                                .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
+                                ?: "nat_fern",
                             sourceType = BackupNotebookSourceType.EXTERNAL_FOLDER,
                             sourceLabel = o.optString("sourceLabel"),
                             sourceFolderUri = o.optString("sourceFolderUri").ifBlank { folderUri },
@@ -2020,10 +2260,19 @@ class NotebookBackupManager(
         val currentAcknowledged = loadAcknowledgedKeys().toMutableSet()
         var ackChanged = false
 
-        // Clean stale acknowledged shield keys only when shield directory is actually readable,
-        // and include all actual shield copies on disk immediately on startup without requiring Sync.
+        // Clean stale acknowledged shield keys when combined Shield storage or legacy shield dir is readable,
+        // and include all Shield copies on disk immediately without requiring Sync.
         val shieldDir = notebookRepository.getAppShieldBackupsDirectoryReadOnly()
-        val shieldReadable = notebookRepository.getShieldTreeUri() != null ||
+        val hasLocalPrimaryDir = runCatching {
+            val base = notebookRepository.getRootDirectoryReadOnly().parentFile?.parentFile
+            base != null && java.io.File(base, NotebookRepository.NOTEBOOKS_SUBFOLDER).let {
+                it.exists() && it.isDirectory && it.canRead()
+            }
+        }.getOrDefault(false)
+        val hasReadableRegisteredFolder = _backupFolders.value.any { isFolderReachableReadOnly(it, requireWrite = false) }
+        val shieldReadable = hasLocalPrimaryDir ||
+            hasReadableRegisteredFolder ||
+            notebookRepository.getShieldTreeUri() != null ||
             (shieldDir.exists() && shieldDir.isDirectory && shieldDir.canRead()) ||
             rawShieldEntries.isNotEmpty()
         if (shieldReadable) {
@@ -2246,6 +2495,7 @@ class NotebookBackupManager(
                     f.isFile &&
                         f.name.endsWith(".json", ignoreCase = true) &&
                         !f.name.startsWith(".") &&
+                        !NotebookRepository.isCombinedShieldBackupFileName(f.name) &&
                         !f.name.equals(NotebookRepository.HISTORY_FILE_NAME, ignoreCase = true) &&
                         !f.name.equals(NotebookRepository.SETTINGS_FILE_NAME, ignoreCase = true)
                 } ?: continue
@@ -2273,6 +2523,7 @@ class NotebookBackupManager(
                     if (!doc.isFile ||
                         !name.endsWith(".json", ignoreCase = true) ||
                         name.startsWith(".") ||
+                        NotebookRepository.isCombinedShieldBackupFileName(name) ||
                         name.equals(NotebookRepository.HISTORY_FILE_NAME, ignoreCase = true) ||
                         name.equals(NotebookRepository.SETTINGS_FILE_NAME, ignoreCase = true)
                     ) continue
@@ -2315,6 +2566,11 @@ class NotebookBackupManager(
         folderLabel: String
     ): BackupNotebookEntry? {
         if (text.isEmpty()) return null
+        if (NotebookRepository.isCombinedShieldBackupFileName(fileName) ||
+            NotebookRepository.isCombinedShieldBackupJson(text)
+        ) {
+            return null
+        }
         val fallbackName = ExportSharingManager.stripNotebookPrefix(
             fileName.removeSuffix(".json").removeSuffix(".JSON")
         ).substringBefore("__").trim().ifBlank { "Notizbuch" }
@@ -2322,7 +2578,7 @@ class NotebookBackupManager(
         var displayName = fallbackName
         var resolvedNotebookId = ""
         var wordCount = 0
-        var themeColorId = "Dunkelblau"
+        var themeColorId = "nat_fern"
 
         if (text.startsWith("[")) {
             val parsedItems = notebookRepository.parseJsonHistory(text)
@@ -2383,8 +2639,12 @@ class NotebookBackupManager(
     suspend fun readBackupNotebookSnapshot(entry: BackupNotebookEntry): Pair<List<WordHistoryEntity>, NotebookSettings?> =
         withContext(Dispatchers.IO) {
             val raw = requireNotNull(readBackupNotebookRawJson(entry)) { "Cannot read ${entry.fileName}" }
-            parseWordsFromNotebookOrHistoryJson(raw)
-            notebookRepository.parseBackupSnapshotContent(raw, entry.fileName)
+            notebookRepository.extractSingleNotebookSnapshotFromRaw(
+                rawText = raw,
+                fallbackFileName = entry.fileName,
+                notebookId = entry.notebookId,
+                displayName = entry.displayName
+            ) ?: (emptyList<WordHistoryEntity>() to null)
         }
 
     /**
@@ -2399,12 +2659,23 @@ class NotebookBackupManager(
             val notebook = notebookRepository.listAllNotebooks().firstOrNull {
                 (entry.notebookId.isNotBlank() && it.id == entry.notebookId) ||
                     it.name.equals(entry.displayName, ignoreCase = true)
-            } ?: return@synchronized archivedJson
+            } ?: return@synchronized archivedJson?.let {
+                notebookRepository.extractSingleNotebookJsonStringFromRaw(
+                    rawText = it,
+                    notebookId = entry.notebookId,
+                    displayName = entry.displayName
+                ) ?: it
+            }
             val tombstones = notebookRepository.loadDeletionTombstones(notebook.id)
-            val archive = notebookRepository.filterByTombstones(
-                archivedJson?.let { parseWordsFromNotebookOrHistoryJson(it) }.orEmpty(),
-                tombstones
-            )
+            val archiveWords = archivedJson?.let {
+                notebookRepository.extractSingleNotebookSnapshotFromRaw(
+                    rawText = it,
+                    fallbackFileName = entry.fileName,
+                    notebookId = notebook.id,
+                    displayName = entry.displayName
+                )?.first
+            }.orEmpty()
+            val archive = notebookRepository.filterByTombstones(archiveWords, tombstones)
             val latest = notebookRepository.reconcileNotebookPrimaryHistory(notebook.id, liveRoomItems)
             val entries = notebookRepository.filterByTombstones(
                 notebookRepository.mergeItemsCumulatively(
@@ -2421,7 +2692,11 @@ class NotebookBackupManager(
     suspend fun readBackupNotebookRawJson(entry: BackupNotebookEntry): String? =
         withContext(Dispatchers.IO) {
             if (entry.sourceType == BackupNotebookSourceType.SYSTEM_BACKUP) {
-                return@withContext notebookRepository.readSystemBackupRawJson(entry.fileName)
+                return@withContext notebookRepository.readSystemBackupRawJson(
+                    fileName = entry.fileName,
+                    sourceFolderUri = entry.sourceFolderUri,
+                    notebookId = entry.notebookId
+                )
             }
             val folderUri = entry.sourceFolderUri ?: return@withContext null
             val folder = _backupFolders.value.find { it.uriString == folderUri }
