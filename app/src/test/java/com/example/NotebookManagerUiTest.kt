@@ -33,11 +33,11 @@ class NotebookManagerUiTest {
     fun testNotebookManagerThreeStorageTabsShortButtonsAndCardLayout() {
         val primaryNotebooks = listOf(
             Notebook(
-                id = "Allgemein",
-                name = "Allgemein",
+                id = "Deutsch B1",
+                name = "Deutsch B1",
                 lastModified = 1_700_000_000_000L,
                 wordCount = 12,
-                settings = NotebookSettings(notebookName = "Allgemein")
+                settings = NotebookSettings(notebookName = "Deutsch B1")
             ),
             Notebook(
                 id = "A1.1",
@@ -143,7 +143,7 @@ class NotebookManagerUiTest {
 
         // Primary notebooks rendered cleanly (active first, then alphabetical)
         composeTestRule.onNodeWithTag("primary_notebook_card_A1.1").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("primary_notebook_card_Allgemein").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("primary_notebook_card_Deutsch B1").assertIsDisplayed()
         composeTestRule.onNodeWithText("📚 805 Wörter").assertIsDisplayed()
 
         // 2. Switch inside bordered container to Reserve (Secondary / System_Backups) tab
@@ -300,7 +300,7 @@ class NotebookManagerUiTest {
     }
 
     @Test
-    fun testImmediatePersistedActiveNotebookOnStartupWithoutAllgemeinFlash() {
+    fun testImmediatePersistedActiveNotebookOnStartupWithoutPlaceholderFlash() {
         val context = androidx.test.core.app.ApplicationProvider.getApplicationContext<android.app.Application>()
         val repo1 = com.example.data.notebook.NotebookRepository(context)
         val created = repo1.createNotebook("A1.1", initialThemeColorId = "Smaragd", themeMode = "dark")
@@ -326,20 +326,20 @@ class NotebookManagerUiTest {
             }
         }
 
-        // First frame immediately displays "A1.1" and never flashes "Allgemein"
+        // First frame immediately displays "A1.1" and never flashes "Deklo"
         composeTestRule.onNodeWithText("A1.1").assertIsDisplayed()
-        composeTestRule.onNodeWithText("Allgemein").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Deklo").assertDoesNotExist()
     }
 
     @Test
     fun testDeleteOptionAvailableInThreeDotMenuForAllTabsAndSinglePrimaryNotebook() {
         val singlePrimaryNotebook = listOf(
             Notebook(
-                id = "Allgemein",
-                name = "Allgemein",
+                id = "Deutsch A2",
+                name = "Deutsch A2",
                 lastModified = 1_700_000_000_000L,
                 wordCount = 5,
-                settings = NotebookSettings(notebookName = "Allgemein")
+                settings = NotebookSettings(notebookName = "Deutsch A2")
             )
         )
 
@@ -377,7 +377,7 @@ class NotebookManagerUiTest {
             MyApplicationTheme {
                 NotebookManagerDialog(
                     notebooks = singlePrimaryNotebook,
-                    activeNotebookId = "Allgemein",
+                    activeNotebookId = "Deutsch A2",
                     onDismiss = {},
                     onSelectNotebook = {},
                     onCreateNotebook = {},
@@ -396,16 +396,16 @@ class NotebookManagerUiTest {
         }
 
         // 1. Even with only a single Primary notebook, its 3-dot menu has the Delete option
-        composeTestRule.onNodeWithTag("primary_notebook_menu_Allgemein").performClick()
+        composeTestRule.onNodeWithTag("primary_notebook_menu_Deutsch A2").performClick()
         composeTestRule.waitForIdle()
-        composeTestRule.onNodeWithTag("primary_notebook_delete_action_Allgemein").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("primary_notebook_delete_action_Allgemein").performClick()
+        composeTestRule.onNodeWithTag("primary_notebook_delete_action_Deutsch A2").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("primary_notebook_delete_action_Deutsch A2").performClick()
         composeTestRule.waitForIdle()
 
         // Confirm deletion in dialog
         composeTestRule.onNodeWithText("Bestätigen").performClick()
         composeTestRule.waitForIdle()
-        assertEquals("Allgemein", deletedPrimaryId)
+        assertEquals("Deutsch A2", deletedPrimaryId)
 
         // 2. Switch to Reserve tab and delete a Reserve notebook via its 3-dot menu
         composeTestRule.onNodeWithTag("notebooks_tab_reserve").performClick()

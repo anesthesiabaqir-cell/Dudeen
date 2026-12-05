@@ -345,8 +345,7 @@ fun MainScreen(
         contract = ActivityResultContracts.OpenDocumentTree()
     ) { uri ->
         if (uri != null) {
-            val pendingIds = uiState.pendingTreeExportNotebookIds ?: emptyList()
-            viewModel.executeTreeExport(uri, context, pendingIds)
+            viewModel.executeTreeExport(uri, context, uiState.pendingTreeExportNotebookIds)
         }
     }
 
@@ -1155,7 +1154,8 @@ fun MainScreen(
             onDismiss = { viewModel.cancelFirstNotebookFromSearch() },
             onSave = { name -> viewModel.confirmFirstNotebookFromSearch(name) },
             appLanguage = uiState.appLanguage,
-            errorMessage = uiState.firstSearchNameError
+            errorMessage = uiState.firstSearchNameError,
+            isSaving = uiState.isSavingFirstNotebook
         )
     }
 
@@ -1250,8 +1250,10 @@ fun MainScreen(
                 viewModel.prepareAllNotebooksCombinedExport()
             },
             onExportAllSeparate = {
-                viewModel.setPendingTreeExport(null)
-                treeFolderLauncher.launch(null)
+                if (uiState.allNotebooks.isNotEmpty()) {
+                    viewModel.setPendingTreeExport(null)
+                    treeFolderLauncher.launch(null)
+                }
             },
             onExportSelectedClick = {
                 viewModel.openSelectNotebooksExportDialog()
@@ -1331,15 +1333,11 @@ fun MainScreen(
         )
     }
 
-    // Select Notebooks Export Dialog (Option 3)
+    // Select Notebooks Export Dialog (Mode 2: Selected notebooks separately)
     if (uiState.isSelectNotebooksExportDialogOpen) {
         SelectNotebooksExportDialog(
             notebooks = uiState.allNotebooks,
             onDismiss = { viewModel.closeSelectNotebooksExportDialog() },
-            onExportCombined = { selectedIds ->
-                viewModel.closeSelectNotebooksExportDialog()
-                viewModel.prepareSelectedNotebooksCombinedExport(selectedIds)
-            },
             onExportSeparate = { selectedIds ->
                 viewModel.closeSelectNotebooksExportDialog()
                 viewModel.setPendingTreeExport(selectedIds)

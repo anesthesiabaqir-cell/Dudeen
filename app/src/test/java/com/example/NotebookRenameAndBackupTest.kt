@@ -46,7 +46,7 @@ class NotebookRenameAndBackupTest {
         backupManager = NotebookBackupManager(application, notebookRepository)
         notebookRepository.backupManager = backupManager
 
-        val active = notebookRepository.getActiveNotebook() ?: notebookRepository.createNotebook("Allgemein")
+        val active = notebookRepository.getActiveNotebook() ?: notebookRepository.createNotebook("Deutsch A1")
         val second = notebookRepository.createNotebook("Second")
         val secondOnly = WordHistoryEntity(id = 1, word = "Schule", type = "Nomen")
         assertTrue(notebookRepository.appendOrUpdateItemInNotebook(second.id, secondOnly))
@@ -79,13 +79,13 @@ class NotebookRenameAndBackupTest {
     }
 
     @Test
-    fun testRenameDefaultNotebookNeverCrashes() {
-        val initialActive = notebookRepository.getActiveNotebook() ?: notebookRepository.createNotebook("Allgemein")
+    fun testRenameNotebookNeverCrashes() {
+        val initialActive = notebookRepository.createNotebook("Deutsch A1")
         assertNotNull(initialActive)
-        assertEquals("Allgemein", initialActive.id)
+        assertEquals("Deutsch A1", initialActive.name)
 
-        // 1. Rename default notebook to a new name
-        val renamed = notebookRepository.renameNotebook("Allgemein", "Mein Neues Notizbuch")
+        // 1. Rename notebook to a new name
+        val renamed = notebookRepository.renameNotebook(initialActive.id, "Mein Neues Notizbuch")
         assertNotNull(renamed)
         assertEquals("Mein Neues Notizbuch", renamed!!.name)
 
@@ -172,7 +172,7 @@ class NotebookRenameAndBackupTest {
         assertEquals("Buch", primaryItems[0].word)
 
         // Verify backup storage has the item written
-        val activeNb = notebookRepository.getActiveNotebook() ?: notebookRepository.createNotebook("Allgemein")
+        val activeNb = notebookRepository.getActiveNotebook() ?: notebookRepository.createNotebook("Deutsch A1")
         val safeName = com.example.util.ExportSharingManager.sanitizeFileName(activeNb.name)
         val backupWords = backupManager.readNotebookWordsFromFolder(backupFolder, "$safeName.json")
         assertNotNull(backupWords)
@@ -247,7 +247,7 @@ class NotebookRenameAndBackupTest {
         assertEquals("gehen", primaryItems[0].word)
 
         // Verify backup storage also has item1 removed and only item2 remains
-        val activeNb = notebookRepository.getActiveNotebook() ?: notebookRepository.createNotebook("Allgemein")
+        val activeNb = notebookRepository.getActiveNotebook() ?: notebookRepository.createNotebook("Deutsch A1")
         val safeName = com.example.util.ExportSharingManager.sanitizeFileName(activeNb.name)
         val backupWords = backupManager.readNotebookWordsFromFolder(backupFolder, "$safeName.json")
         assertNotNull(backupWords)
@@ -322,7 +322,7 @@ class NotebookRenameAndBackupTest {
         assertTrue("Primary storage should be completely cleared", primaryItems.isEmpty())
 
         // 2. Backups remain UNTOUCHED with their full historical records!
-        val activeNb = notebookRepository.getActiveNotebook() ?: notebookRepository.createNotebook("Allgemein")
+        val activeNb = notebookRepository.getActiveNotebook() ?: notebookRepository.createNotebook("Deutsch A1")
         val safeName = com.example.util.ExportSharingManager.sanitizeFileName(activeNb.name)
         val backupWords = backupManager.readNotebookWordsFromFolder(backupFolder, "$safeName.json")
         assertNotNull("Backup file should still exist and not be deleted", backupWords)
@@ -615,7 +615,7 @@ class NotebookRenameAndBackupTest {
         assertEquals("Buch must remain at its original index 1", "Buch", afterDuplicatePrimary[1].word)
         assertEquals("Buch must retain its original timestamp 1000L", 1000L, afterDuplicatePrimary[1].timestamp)
 
-        val activeNb = notebookRepository.getActiveNotebook() ?: notebookRepository.createNotebook("Allgemein")
+        val activeNb = notebookRepository.getActiveNotebook() ?: notebookRepository.createNotebook("Deutsch A1")
         val backupWords = backupManager.readNotebookWordsFromFolder(backupFolder, activeNb.name)
         assertNotNull(backupWords)
         assertEquals("Must not duplicate existing word in Backup", 2, backupWords!!.size)
@@ -676,7 +676,7 @@ class NotebookRenameAndBackupTest {
         notebookRepository.clearActiveHistory()
         assertTrue(notebookRepository.loadActiveHistory().isEmpty())
 
-        val activeNb = notebookRepository.getActiveNotebook() ?: notebookRepository.createNotebook("Allgemein")
+        val activeNb = notebookRepository.getActiveNotebook() ?: notebookRepository.createNotebook("Deutsch A1")
         assertEquals(2, backupManager.readNotebookWordsFromFolder(backupFolder, activeNb.name)!!.size)
         assertEquals(2, notebookRepository.loadSystemBackupHistory(activeNb.id).size)
 
@@ -757,7 +757,7 @@ class NotebookRenameAndBackupTest {
         notebookRepository.clearActiveHistory()
         assertTrue("Old Primary (Folder A) is now empty", notebookRepository.loadActiveHistory().isEmpty())
 
-        val activeNb = notebookRepository.getActiveNotebook() ?: notebookRepository.createNotebook("Allgemein")
+        val activeNb = notebookRepository.getActiveNotebook() ?: notebookRepository.createNotebook("Deutsch A1")
         assertEquals("Backup (Folder B) still has all 3 words", 3, backupManager.readNotebookWordsFromFolder(folderB, activeNb.name)!!.size)
 
         // Now switch/promote Folder B to become the NEW Primary Storage!
@@ -875,7 +875,8 @@ class NotebookRenameAndBackupTest {
             """.trimIndent()
         )
 
-        // Also seed a System_Backups snapshot for active Allgemein
+        // Also seed a System_Backups snapshot for active notebook
+        val activeNb = notebookRepository.getActiveNotebook() ?: notebookRepository.createNotebook("Deutsch A1")
         val w1 = WordHistoryEntity(id = 903L, word = "Fenster", type = "Nomen", data = "{}", timestamp = 3000L, rawJsonResult = "{}")
         notebookRepository.appendOrUpdateItemInActiveHistory(w1)
 
@@ -884,7 +885,7 @@ class NotebookRenameAndBackupTest {
             "Should discover snapshot from System_Backups/",
             discovered.any {
                 it.sourceType == com.example.data.notebook.BackupNotebookSourceType.SYSTEM_BACKUP &&
-                    it.displayName == "Allgemein"
+                    it.displayName == activeNb.name
             }
         )
         val extEntry = discovered.find {
@@ -912,8 +913,10 @@ class NotebookRenameAndBackupTest {
 
     @Test
     fun testNewNotebookNeverDisappearsAfterActivatingAnotherNotebook() = kotlinx.coroutines.runBlocking {
+        val baseNotebook = notebookRepository.createNotebook("Deutsch A1")
         val baseSettings = com.example.data.notebook.NotebookSettings(
-            notebookName = "Allgemein",
+            notebookId = baseNotebook.id,
+            notebookName = "Deutsch A1",
             selectedProvider = "OpenRouter",
             selectedModel = "anthropic/claude-3.5-sonnet",
             appLanguage = "ar",
@@ -921,7 +924,7 @@ class NotebookRenameAndBackupTest {
             themeColorId = "Smaragd",
             themeMode = "dark"
         )
-        notebookRepository.saveNotebookSettings("Allgemein", baseSettings)
+        notebookRepository.saveNotebookSettings(baseNotebook.id, baseSettings)
 
         // Create a new notebook with parenthetical suffix or duplicate name
         val created1 = notebookRepository.createNotebook(
@@ -931,7 +934,7 @@ class NotebookRenameAndBackupTest {
             baseSettings = baseSettings
         )
         val created2 = notebookRepository.createNotebook(
-            name = "Allgemein",
+            name = "Deutsch A1",
             initialThemeColorId = "Rubin",
             themeMode = "dark",
             baseSettings = baseSettings
@@ -940,15 +943,15 @@ class NotebookRenameAndBackupTest {
         // Verify inherited settings balance
         assertEquals("OpenRouter", created1.settings.selectedProvider)
         assertEquals("ar", created1.settings.appLanguage)
-        assertEquals("Allgemein 2", created2.name)
+        assertEquals("2 · Deutsch A1", created2.name)
 
-        // Now switch active notebook back to "Allgemein"
-        notebookRepository.setActiveNotebookId("Allgemein")
+        // Now switch active notebook back to baseNotebook
+        notebookRepository.setActiveNotebookId(baseNotebook.id)
 
         val allAfterSwitch = notebookRepository.listAllNotebooks()
         assertTrue("Kapitel (1) must remain in Primary notebooks after switching active notebook", allAfterSwitch.any { it.name == "Kapitel (1)" })
-        assertTrue("Allgemein 2 must remain in Primary notebooks after switching active notebook", allAfterSwitch.any { it.name == "Allgemein 2" })
-        assertTrue("Allgemein must remain in Primary notebooks", allAfterSwitch.any { it.name == "Allgemein" })
+        assertTrue("2 · Deutsch A1 must remain in Primary notebooks after switching active notebook", allAfterSwitch.any { it.name == "2 · Deutsch A1" })
+        assertTrue("Deutsch A1 must remain in Primary notebooks", allAfterSwitch.any { it.name == "Deutsch A1" })
 
         // Verify Reserve (System_Backups) also immediately has snapshots for the newly created notebooks
         val backups = backupManager.listAllBackupNotebooks()
@@ -959,8 +962,8 @@ class NotebookRenameAndBackupTest {
     }
 
     @Test
-    fun testDeleteAnyNotebookAndLastNotebookRecreatesEmptyAllgemein() = kotlinx.coroutines.runBlocking {
-        // Add a word to Allgemein so it's non-empty
+    fun testDeleteLastSavedNotebookLeavesPrimaryEmptyForDekloPlaceholder() = kotlinx.coroutines.runBlocking {
+        val created = notebookRepository.createNotebook("Deutsch A1")
         val word = WordHistoryEntity(id = 999L, word = "Freiheit", type = "Nomen", data = "{}", timestamp = 1000L, rawJsonResult = "{}")
         notebookRepository.appendOrUpdateItemInActiveHistory(word)
         assertEquals(1, notebookRepository.loadActiveHistory().size)
@@ -968,18 +971,16 @@ class NotebookRenameAndBackupTest {
         // Ensure only 1 notebook exists
         val initialNotebooks = notebookRepository.listAllNotebooks()
         assertEquals(1, initialNotebooks.size)
-        assertEquals("Allgemein", initialNotebooks.first().id)
+        assertEquals(created.id, initialNotebooks.first().id)
 
         // Delete the last remaining notebook
-        val deleted = notebookRepository.deleteNotebook("Allgemein")
+        val deleted = notebookRepository.deleteNotebook(created.id)
         assertTrue("Deleting the last remaining notebook must succeed", deleted)
 
-        // Verify a fresh empty default "Allgemein" notebook was automatically created and activated
+        // Verify no saved fallback notebook is created on disk; UI falls back to Deklo placeholder
         val remaining = notebookRepository.listAllNotebooks()
-        assertEquals(1, remaining.size)
-        assertEquals("Allgemein", remaining.first().name)
-        assertEquals(0, remaining.first().wordCount)
-        assertTrue("Recreated default notebook must be empty", notebookRepository.loadActiveHistory().isEmpty())
+        assertTrue("Remaining saved primary notebooks must be empty", remaining.isEmpty())
+        assertEquals(null, notebookRepository.getActiveNotebook())
     }
 }
 

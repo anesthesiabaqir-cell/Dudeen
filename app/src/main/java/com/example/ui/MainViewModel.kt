@@ -189,6 +189,7 @@ data class MainUiState(
     val pendingFirstSearchResult: PendingFirstSearchResult? = null,
     val showFirstSearchNameDialog: Boolean = false,
     val firstSearchNameError: String? = null,
+    val isSavingFirstNotebook: Boolean = false,
     val renameNotebookError: String? = null,
     val deleteNotebookError: String? = null,
     val pendingDeletePermissionNotebookName: String? = null,
@@ -729,6 +730,7 @@ class MainViewModel @JvmOverloads constructor(
                     }
                 }
 
+                startupLoadJob.join()
                 val hasSavedActive = withContext(ioDispatcher) {
                     notebookRepository.getActiveNotebookId().isNotBlank()
                 }
@@ -1713,6 +1715,7 @@ class MainViewModel @JvmOverloads constructor(
      */
     fun confirmFirstNotebookFromSearch(rawName: String) {
         val state = _uiState.value
+        if (state.isSavingFirstNotebook) return
         val strings = AppStrings.get(state.appLanguage)
         val trimmed = rawName.trim()
         if (trimmed.isBlank()) {
@@ -1723,6 +1726,8 @@ class MainViewModel @JvmOverloads constructor(
             _uiState.update { it.copy(showFirstSearchNameDialog = false, firstSearchNameError = null) }
             return
         }
+
+        _uiState.update { it.copy(isSavingFirstNotebook = true, firstSearchNameError = null) }
 
         viewModelScope.launch(ioDispatcher) {
             var createdNotebookId: String? = null
@@ -1742,7 +1747,8 @@ class MainViewModel @JvmOverloads constructor(
                     name = trimmed,
                     initialThemeColorId = state.selectedTheme.id,
                     themeMode = state.themeMode,
-                    baseSettings = baseSettings
+                    baseSettings = baseSettings,
+                    writeInitialBackup = false
                 )
                 createdNotebookId = created.id
 
@@ -1760,32 +1766,33 @@ class MainViewModel @JvmOverloads constructor(
                     it.copy(
                         pendingFirstSearchResult = null,
                         showFirstSearchNameDialog = false,
-                        firstSearchNameError = null
+                        firstSearchNameError = null,
+                        isSavingFirstNotebook = false
                     )
                 }
             } catch (e: Throwable) {
-                if (createdNotebookId != null) {
-                    runCatching {
-                        java.io.File(notebookRepository.getRootDirectory(), createdNotebookId).deleteRecursively()
-                    }
-                    runCatching {
-                        val safe = com.example.util.ExportSharingManager.buildNotebookFileName(trimmed, "Notizbuch")
-                        java.io.File(notebookRepository.getNotebooksDirectory(), safe).delete()
-                    }
-                    runCatching { notebookRepository.setActiveNotebookId("") }
+                createdNotebookId?.let { createdId ->
+                    runCatching { notebookRepository.rollbackAbortedCreatedNotebook(createdId) }
                 }
                 val msg = e.localizedMessage?.takeIf { it.isNotBlank() } ?: strings.firstSearchNotebookSaveFailed
-                _uiState.update { it.copy(firstSearchNameError = msg) }
+                _uiState.update {
+                    it.copy(
+                        isSavingFirstNotebook = false,
+                        firstSearchNameError = msg
+                    )
+                }
             }
         }
     }
 
     fun cancelFirstNotebookFromSearch() {
+        if (_uiState.value.isSavingFirstNotebook) return
         _uiState.update {
             it.copy(
                 pendingFirstSearchResult = null,
                 showFirstSearchNameDialog = false,
                 firstSearchNameError = null,
+                isSavingFirstNotebook = false,
                 currentResult = null,
                 currentGrammarResult = null,
                 currentManualTranslation = "",
@@ -2662,10 +2669,14 @@ class MainViewModel @JvmOverloads constructor(
                     ).also { target ->
                         target.readLatest = {
                             withContext(ioDispatcher) {
-                                notebookRepository.exportNotebookToJsonString(
-                                    notebookId = notebookId,
-                                    liveRoomItems = repository.getLiveRoomHistory()
-                                )
+                                if (notebookRepository.listAllNotebooks().none { it.id == notebookId }) {
+                                    null
+                                } else {
+                                    notebookRepository.exportNotebookToJsonString(
+                                        notebookId = notebookId,
+                                        liveRoomItems = repository.getLiveRoomHistory()
+                                    )
+                                }
                             }
                         }
                     }
@@ -2676,6 +2687,7 @@ class MainViewModel @JvmOverloads constructor(
 
     fun prepareAllNotebooksCombinedExport() {
         viewModelScope.launch(ioDispatcher) {
+            if (notebookRepository.listAllNotebooks().isEmpty()) return@launch
             val json = notebookRepository.exportNotebooksCombinedJsonString(
                 activeLiveRoomItems = repository.getLiveRoomHistory()
             )
@@ -2688,37 +2700,13 @@ class MainViewModel @JvmOverloads constructor(
                     ).also { target ->
                         target.readLatest = {
                             withContext(ioDispatcher) {
-                                notebookRepository.exportNotebooksCombinedJsonString(
-                                    activeLiveRoomItems = repository.getLiveRoomHistory()
-                                )
-                            }
-                        }
-                    }
-                )
-            }
-        }
-    }
-
-    fun prepareSelectedNotebooksCombinedExport(selectedIds: List<String>) {
-        viewModelScope.launch(ioDispatcher) {
-            val json = notebookRepository.exportNotebooksCombinedJsonString(
-                notebookIds = selectedIds,
-                activeLiveRoomItems = repository.getLiveRoomHistory()
-            )
-            withContext(Dispatchers.Main) {
-                _uiState.value = _uiState.value.copy(
-                    isSelectNotebooksExportDialogOpen = false,
-                    activeJsonExportTarget = JsonExportTarget(
-                        fileName = "Ausgewählte Notizbücher.json",
-                        jsonContent = json,
-                        title = "Ausgewählte Notizbücher exportieren"
-                    ).also { target ->
-                        target.readLatest = {
-                            withContext(ioDispatcher) {
-                                notebookRepository.exportNotebooksCombinedJsonString(
-                                    notebookIds = selectedIds,
-                                    activeLiveRoomItems = repository.getLiveRoomHistory()
-                                )
+                                if (notebookRepository.listAllNotebooks().isEmpty()) {
+                                    null
+                                } else {
+                                    notebookRepository.exportNotebooksCombinedJsonString(
+                                        activeLiveRoomItems = repository.getLiveRoomHistory()
+                                    )
+                                }
                             }
                         }
                     }
@@ -2728,6 +2716,7 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun openSelectNotebooksExportDialog() {
+        if (_uiState.value.allNotebooks.isEmpty()) return
         _uiState.value = _uiState.value.copy(isSelectNotebooksExportDialogOpen = true)
     }
 
@@ -2767,7 +2756,7 @@ class MainViewModel @JvmOverloads constructor(
         _uiState.value = _uiState.value.copy(pendingTreeExportNotebookIds = notebookIds)
     }
 
-    fun executeTreeExport(folderUri: Uri, context: Context, notebookIds: List<String> = emptyList()) {
+    fun executeTreeExport(folderUri: Uri, context: Context, notebookIds: List<String>? = null) {
         viewModelScope.launch(ioDispatcher) {
             val count = notebookRepository.exportNotebooksToTreeUri(
                 context = context,
@@ -2779,7 +2768,11 @@ class MainViewModel @JvmOverloads constructor(
                 _uiState.value = _uiState.value.copy(
                     pendingTreeExportNotebookIds = null,
                     isSelectNotebooksExportDialogOpen = false,
-                    importStatusMessage = "$count Notizbücher als separate JSON-Dateien exportiert!"
+                    importStatusMessage = if (count > 0) {
+                        "$count Notizbücher als separate JSON-Dateien exportiert!"
+                    } else {
+                        _uiState.value.importStatusMessage
+                    }
                 )
             }
         }
@@ -3105,6 +3098,11 @@ class MainViewModel @JvmOverloads constructor(
                     current.copy(
                         allNotebooks = updatedAll,
                         activeNotebook = promoted,
+                        primaryNotebooksLoadState = PrimaryNotebooksLoadState.LOADED,
+                        primaryStorageUnavailableReason = null,
+                        pendingFirstSearchResult = null,
+                        showFirstSearchNameDialog = false,
+                        firstSearchNameError = null,
                         selectedTheme = theme,
                         themeMode = settings.themeMode,
                         appLanguage = effectiveLanguage,
@@ -3354,6 +3352,11 @@ class MainViewModel @JvmOverloads constructor(
                     importSingleChoice = null,
                     allNotebooks = updatedAll,
                     activeNotebook = newNotebook,
+                    primaryNotebooksLoadState = PrimaryNotebooksLoadState.LOADED,
+                    primaryStorageUnavailableReason = null,
+                    pendingFirstSearchResult = null,
+                    showFirstSearchNameDialog = false,
+                    firstSearchNameError = null,
                     backupNotebooks = backupSnapshot?.allEntries ?: _uiState.value.backupNotebooks,
                     externalFolderScans = backupSnapshot?.externalFolderScans ?: _uiState.value.externalFolderScans,
                     selectedTheme = AppThemePackage.fromId(newNotebook.settings.themeColorId),
@@ -3391,6 +3394,11 @@ class MainViewModel @JvmOverloads constructor(
                     importMultiChoice = null,
                     allNotebooks = updatedAll,
                     activeNotebook = active,
+                    primaryNotebooksLoadState = PrimaryNotebooksLoadState.LOADED,
+                    primaryStorageUnavailableReason = null,
+                    pendingFirstSearchResult = null,
+                    showFirstSearchNameDialog = false,
+                    firstSearchNameError = null,
                     backupNotebooks = backupSnapshot?.allEntries ?: _uiState.value.backupNotebooks,
                     externalFolderScans = backupSnapshot?.externalFolderScans ?: _uiState.value.externalFolderScans,
                     selectedTheme = active?.let { AppThemePackage.fromId(it.settings.themeColorId) } ?: _uiState.value.selectedTheme,
@@ -3441,6 +3449,11 @@ class MainViewModel @JvmOverloads constructor(
                     importMultiChoice = null,
                     allNotebooks = updatedAll,
                     activeNotebook = newNotebook,
+                    primaryNotebooksLoadState = PrimaryNotebooksLoadState.LOADED,
+                    primaryStorageUnavailableReason = null,
+                    pendingFirstSearchResult = null,
+                    showFirstSearchNameDialog = false,
+                    firstSearchNameError = null,
                     backupNotebooks = backupSnapshot?.allEntries ?: _uiState.value.backupNotebooks,
                     externalFolderScans = backupSnapshot?.externalFolderScans ?: _uiState.value.externalFolderScans,
                     selectedTheme = AppThemePackage.fromId(newNotebook.settings.themeColorId),

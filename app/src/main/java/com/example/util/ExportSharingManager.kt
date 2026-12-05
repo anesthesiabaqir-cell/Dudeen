@@ -31,7 +31,7 @@ object ExportSharingManager {
 
     /**
      * Strips any leading "Notebook_" prefix (case-insensitive, even if repeated)
-     * and any trailing ".json" extension so in-app display names remain clean (e.g. "A1.1", "Allgemein").
+     * and any trailing ".json" extension so in-app display names remain clean (e.g. "A1.1", "Notizbuch").
      */
     fun stripNotebookPrefix(rawName: String): String {
         var cleaned = rawName.trim()
@@ -44,9 +44,9 @@ object ExportSharingManager {
 
     /**
      * Builds the standardized on-disk filename for an active notebook inside `Notebooks/`:
-     * `Notebook_<Name>.json` (e.g. `Notebook_A1.1.json`, `Notebook_Allgemein.json`).
+     * `Notebook_<Name>.json` (e.g. `Notebook_A1.1.json`, `Notebook_Notizbuch.json`).
      */
-    fun buildNotebookFileName(notebookName: String, defaultName: String = "Allgemein"): String {
+    fun buildNotebookFileName(notebookName: String, defaultName: String = "Notizbuch"): String {
         val cleanDisplay = stripNotebookPrefix(notebookName).ifBlank { defaultName }
         val safeBase = sanitizeFileName(cleanDisplay, defaultName = defaultName)
         return "${NOTEBOOK_FILE_PREFIX}${safeBase}.json"
@@ -62,8 +62,8 @@ object ExportSharingManager {
         notebookName: String,
         timestampMillis: Long = System.currentTimeMillis()
     ): String {
-        val cleanNb = stripNotebookPrefix(notebookName).ifBlank { "Allgemein" }
-        val safeNb = sanitizeFileName(cleanNb, defaultName = "Allgemein")
+        val cleanNb = stripNotebookPrefix(notebookName).ifBlank { "Notizbuch" }
+        val safeNb = sanitizeFileName(cleanNb, defaultName = "Notizbuch")
         val dateStr = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US)
             .format(java.util.Date(timestampMillis))
         val prefix = when (format) {

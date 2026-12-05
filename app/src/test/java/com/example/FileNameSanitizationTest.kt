@@ -103,12 +103,12 @@ class FileNameSanitizationTest {
     fun `test stripNotebookPrefix and buildNotebookFileName keep in-app names clean`() {
         assertEquals("A1.1", ExportSharingManager.stripNotebookPrefix("Notebook_A1.1.json"))
         assertEquals("A1.1", ExportSharingManager.stripNotebookPrefix("Notebook_A1.1"))
-        assertEquals("Allgemein", ExportSharingManager.stripNotebookPrefix("notebook_Allgemein.JSON"))
+        assertEquals("Grundwortschatz", ExportSharingManager.stripNotebookPrefix("notebook_Grundwortschatz.JSON"))
         assertEquals("A1.1", ExportSharingManager.stripNotebookPrefix("A1.1.json"))
 
         assertEquals("Notebook_A1.1.json", ExportSharingManager.buildNotebookFileName("A1.1"))
         assertEquals("Notebook_A1.1.json", ExportSharingManager.buildNotebookFileName("Notebook_A1.1.json"))
-        assertEquals("Notebook_Allgemein.json", ExportSharingManager.buildNotebookFileName("Allgemein"))
+        assertEquals("Notebook_Grundwortschatz.json", ExportSharingManager.buildNotebookFileName("Grundwortschatz"))
     }
 
     @Test
@@ -132,13 +132,13 @@ class FileNameSanitizationTest {
 
         val excelBase = ExportSharingManager.buildDefaultExportBaseName(
             format = ExportSharingManager.ExportFormat.XLSX,
-            notebookName = "Allgemein",
+            notebookName = "Grundwortschatz",
             timestampMillis = ts
         )
-        assertEquals("Excel_Allgemein_2026-11-15", excelBase)
+        assertEquals("Excel_Grundwortschatz_2026-11-15", excelBase)
         assertEquals(
-            "Excel_Allgemein_2026-11-15.xlsx",
-            ExportSharingManager.buildFileName(excelBase, ExportSharingManager.ExportFormat.XLSX, "Allgemein")
+            "Excel_Grundwortschatz_2026-11-15.xlsx",
+            ExportSharingManager.buildFileName(excelBase, ExportSharingManager.ExportFormat.XLSX, "Grundwortschatz")
         )
     }
 }

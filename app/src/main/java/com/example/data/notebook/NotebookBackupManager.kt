@@ -1816,21 +1816,14 @@ class NotebookBackupManager(
         }
     }
 
-    data class ExternalPrimaryStartupScanResult(
-        val hasExternalPrimary: Boolean = false,
-        val isReachable: Boolean = true,
-        val folderLabel: String? = null,
-        val candidates: List<Pair<SyncDiscoveryCandidate, String>> = emptyList()
-    )
-
     /**
-     * Scans only a configured external Primary folder (`isPrimary == true`) during startup.
-     * Never scans non-primary external backup folders or Shield backups into Primary.
+     * Checks reachability of any explicitly configured external Primary folder (`isPrimary == true`)
+     * without scanning, discovering, or auto-registering files from it at startup.
      */
-    fun scanExternalPrimaryStartupCandidates(): ExternalPrimaryStartupScanResult {
+    fun checkExternalPrimaryReachability(): Pair<Boolean, String?> {
         val currentList = _backupFolders.value
         val primaryIndex = currentList.indexOfFirst { it.isPrimary }
-        if (primaryIndex < 0) return ExternalPrimaryStartupScanResult()
+        if (primaryIndex < 0) return true to null
 
         val externalPrimary = currentList[primaryIndex]
         val reachable = isFolderReachableReadOnly(externalPrimary, requireWrite = false)
@@ -1841,46 +1834,9 @@ class NotebookBackupManager(
                 updated[primaryIndex] = marked
                 saveFoldersToPrefs(updated)
             }
-            return ExternalPrimaryStartupScanResult(
-                hasExternalPrimary = true,
-                isReachable = false,
-                folderLabel = externalPrimary.displayName,
-                candidates = emptyList()
-            )
+            return false to externalPrimary.displayName
         }
-
-        val entries = runCatching { scanExternalBackupFolder(externalPrimary) }.getOrNull()
-            ?: return ExternalPrimaryStartupScanResult(
-                hasExternalPrimary = true,
-                isReachable = false,
-                folderLabel = externalPrimary.displayName,
-                candidates = emptyList()
-            )
-
-        val pairs = entries.mapNotNull { entry ->
-            val candidate = SyncDiscoveryCandidate(
-                uniqueKey = "startup::primary_ext::${externalPrimary.uriString}::${entry.fileName}",
-                source = SyncDiscoverySource.PRIMARY_NOTEBOOKS,
-                notebookId = entry.notebookId,
-                displayName = entry.displayName,
-                wordCount = entry.wordCount,
-                lastModified = entry.lastModified,
-                themeColorId = entry.themeColorId,
-                sourceLabel = externalPrimary.displayName,
-                sourceFolderUri = externalPrimary.uriString,
-                fileName = entry.fileName,
-                absoluteFilePath = null
-            )
-            val raw = readRawJsonForPrimaryDiscoveryCandidate(candidate) ?: return@mapNotNull null
-            candidate to raw
-        }
-
-        return ExternalPrimaryStartupScanResult(
-            hasExternalPrimary = true,
-            isReachable = true,
-            folderLabel = externalPrimary.displayName,
-            candidates = pairs
-        )
+        return true to externalPrimary.displayName
     }
 
     // =========================================================================
@@ -2154,71 +2110,18 @@ class NotebookBackupManager(
     }
 
     /**
-     * Strictly read-only discovery scan across all three storage tiers:
-     * 1. Primary location (`Documents/Deklination/Notebooks/` & configured external Primary folder)
-     * 2. External Backup folders (`!isPrimary`)
-     * 3. System-Backup / Shield folder (`Documents/Deklo_Shield_Backups/`)
+     * Strictly read-only discovery scan across configured backup tiers only:
+     * 1. External Backup folders (`!isPrimary`) explicitly configured by the user
+     * 2. System-Backup / Shield folder (`Documents/Deklo_Shield_Backups/`)
      *
-     * Never writes, imports, promotes, overwrites, or deletes files.
+     * Never scans other locations, never auto-discovers files into Primary, and never writes or deletes files.
      */
     suspend fun scanSyncDiscoveryCandidates(): SyncDiscoveryResult = withContext(Dispatchers.IO) {
         val unavailable = mutableListOf<String>()
         val groups = mutableListOf<SyncDiscoveryGroup>()
         val acknowledged = loadAcknowledgedKeys()
 
-        // 1. Primary candidates (local Documents/Deklination/Notebooks + external Primary folder)
-        val existingPrimaryNotebooks = notebookRepository.listAllNotebooks()
-        val registeredIds = existingPrimaryNotebooks.map { it.id }.toSet()
-        val registeredNamesLower = existingPrimaryNotebooks.map { it.name.trim().lowercase(Locale.ROOT) }.toSet()
-
-        val primaryCandidates = notebookRepository.scanDiscoverableLocalPrimaryCandidates().toMutableList()
-        val primaryKnownIds = primaryCandidates.map { it.notebookId }.toMutableSet()
-        val primaryKnownNames = primaryCandidates.map { it.displayName.trim().lowercase(Locale.ROOT) }.toMutableSet()
-
-        val externalPrimary = _backupFolders.value.find { it.isPrimary }
-        if (externalPrimary != null) {
-            if (!isFolderReachableReadOnly(externalPrimary, requireWrite = false)) {
-                unavailable.add(externalPrimary.displayName)
-            } else {
-                val scanned = runCatching { scanExternalBackupFolder(externalPrimary) }.getOrDefault(emptyList())
-                for (entry in scanned) {
-                    if (notebookRepository.isPrimaryNotebookTombstoned(entry.notebookId)) continue
-                    val normName = entry.displayName.trim().lowercase(Locale.ROOT)
-                    if (entry.notebookId in registeredIds || normName in registeredNamesLower) continue
-                    if (entry.notebookId in primaryKnownIds || normName in primaryKnownNames) continue
-                    primaryKnownIds.add(entry.notebookId)
-                    primaryKnownNames.add(normName)
-                    primaryCandidates.add(
-                        SyncDiscoveryCandidate(
-                            uniqueKey = "discover::primary_ext::${externalPrimary.uriString}::${entry.fileName}",
-                            source = SyncDiscoverySource.PRIMARY_NOTEBOOKS,
-                            notebookId = entry.notebookId,
-                            displayName = entry.displayName,
-                            wordCount = entry.wordCount,
-                            lastModified = entry.lastModified,
-                            themeColorId = entry.themeColorId,
-                            sourceLabel = externalPrimary.displayName,
-                            sourceFolderUri = externalPrimary.uriString,
-                            fileName = entry.fileName,
-                            absoluteFilePath = null
-                        )
-                    )
-                }
-            }
-        }
-
-        if (primaryCandidates.isNotEmpty()) {
-            groups.add(
-                SyncDiscoveryGroup(
-                    source = SyncDiscoverySource.PRIMARY_NOTEBOOKS,
-                    sourceLabel = primaryCandidates.first().sourceLabel,
-                    folderUri = primaryCandidates.first().sourceFolderUri,
-                    candidates = primaryCandidates.sortedBy { it.displayName.lowercase(Locale.ROOT) }
-                )
-            )
-        }
-
-        // 2. External Backup folders (non-primary)
+        // 1. External Backup folders explicitly configured by the user (non-primary)
         val externalBackupFolders = _backupFolders.value.filter { !it.isPrimary }
         for (folder in externalBackupFolders) {
             if (!isFolderReachableReadOnly(folder, requireWrite = false)) {
@@ -2254,7 +2157,7 @@ class NotebookBackupManager(
             }
         }
 
-        // 3. System-Backup / Shield (`Documents/Deklo_Shield_Backups/`)
+        // 2. System-Backup / Shield (`Documents/Deklo_Shield_Backups/`)
         val rawShield = runCatching { notebookRepository.listSystemBackupNotebooks() }.getOrDefault(emptyList())
         val newShield = rawShield
             .filter { it.uniqueKey !in acknowledged }
@@ -2290,10 +2193,8 @@ class NotebookBackupManager(
     }
 
     /**
-     * Confirms user-selected newly discovered items from Sync strictly inside their matching source tab:
-     * - PRIMARY_NOTEBOOKS -> registers inside Primary ONLY (never writes External Backups or Shield)
-     * - EXTERNAL_BACKUP_FOLDER -> acknowledges inside External Backups tab ONLY
-     * - SYSTEM_BACKUP -> acknowledges inside System-Backup (Shield) tab ONLY
+     * Confirms user-selected newly discovered backup entries inside their matching backup tab ONLY
+     * (never moving or importing backup files into Primary notebooks automatically).
      */
     suspend fun confirmSyncDiscoverySelection(selected: List<SyncDiscoveryCandidate>): Int = withContext(Dispatchers.IO) {
         if (selected.isEmpty()) return@withContext 0
@@ -2302,13 +2203,7 @@ class NotebookBackupManager(
 
         for (candidate in selected) {
             when (candidate.source) {
-                SyncDiscoverySource.PRIMARY_NOTEBOOKS -> {
-                    val rawJson = readRawJsonForPrimaryDiscoveryCandidate(candidate)
-                    if (!rawJson.isNullOrBlank()) {
-                        val registered = notebookRepository.recognizeDiscoveredPrimaryCandidate(candidate, rawJson)
-                        if (registered != null) confirmed++
-                    }
-                }
+                SyncDiscoverySource.PRIMARY_NOTEBOOKS -> Unit
                 SyncDiscoverySource.EXTERNAL_BACKUP_FOLDER,
                 SyncDiscoverySource.SYSTEM_BACKUP -> {
                     keysToAck.add(candidate.uniqueKey)
@@ -2321,24 +2216,6 @@ class NotebookBackupManager(
             acknowledgeDiscoveryKeys(keysToAck)
         }
         confirmed
-    }
-
-    private fun readRawJsonForPrimaryDiscoveryCandidate(candidate: SyncDiscoveryCandidate): String? {
-        candidate.absoluteFilePath?.let { path ->
-            val file = java.io.File(path)
-            if (file.exists() && file.canRead()) {
-                return runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
-            }
-        }
-        val folderUri = candidate.sourceFolderUri ?: return null
-        val folder = _backupFolders.value.find { it.uriString == folderUri }
-            ?: BackupFolder(uriString = folderUri, displayName = candidate.sourceLabel, isPrimary = true)
-        return try {
-            val doc = notebookDocument(folder, candidate.fileName, false) ?: return null
-            context.contentResolver.openInputStream(doc.uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
-        } catch (_: Throwable) {
-            null
-        }
     }
 
     /**
@@ -2440,7 +2317,7 @@ class NotebookBackupManager(
         if (text.isEmpty()) return null
         val fallbackName = ExportSharingManager.stripNotebookPrefix(
             fileName.removeSuffix(".json").removeSuffix(".JSON")
-        ).trim().ifBlank { "Notizbuch" }
+        ).substringBefore("__").trim().ifBlank { "Notizbuch" }
 
         var displayName = fallbackName
         var resolvedNotebookId = ""
@@ -2448,23 +2325,37 @@ class NotebookBackupManager(
         var themeColorId = "Dunkelblau"
 
         if (text.startsWith("[")) {
-            wordCount = JSONArray(text).length()
+            val parsedItems = notebookRepository.parseJsonHistory(text)
+            if (parsedItems.isEmpty()) return null
+            wordCount = parsedItems.size
         } else if (text.startsWith("{")) {
             val root = JSONObject(text)
             val arr = root.optJSONArray("words") ?: root.optJSONArray("history") ?: return null
-            wordCount = arr.length()
-            resolvedNotebookId = root.optString("notebook_id", "").trim()
+            val parsedItems = if (arr.length() > 0) notebookRepository.parseJsonHistory(arr.toString()) else emptyList()
+            if (arr.length() > 0 && parsedItems.isEmpty()) return null
+            wordCount = parsedItems.size
+            resolvedNotebookId = root.optString("notebook_id", root.optString("notebookId", "")).trim()
             val rawName = root.optString("notebook_name").ifBlank { root.optString("notebookName") }.trim()
+            val settingsObj = root.optJSONObject("settings")
+            val hasNotebookMetadata = resolvedNotebookId.isNotBlank() ||
+                rawName.isNotBlank() ||
+                settingsObj != null
+            if (wordCount == 0 && !hasNotebookMetadata) return null
             if (rawName.isNotBlank()) {
                 displayName = ExportSharingManager.stripNotebookPrefix(rawName).trim().ifBlank { fallbackName }
             }
-            val settingsObj = root.optJSONObject("settings")
             if (settingsObj != null) {
                 val parsedSettings = NotebookSettings.parseFromExportSettingsJson(settingsObj, displayName)
                 themeColorId = parsedSettings.themeColorId
                 if (resolvedNotebookId.isBlank()) {
                     resolvedNotebookId = parsedSettings.notebookId
                 }
+            }
+            val isUuidStub = NotebookRepository.isInternalUuidNotebookId(resolvedNotebookId) &&
+                (rawName.isBlank() || rawName.equals(resolvedNotebookId, ignoreCase = true))
+            if (isUuidStub) {
+                if (wordCount == 0) return null
+                displayName = "Notizbuch"
             }
         } else {
             return null
@@ -2473,7 +2364,7 @@ class NotebookBackupManager(
         return BackupNotebookEntry(
             uniqueKey = "folder::${folder.uriString}::$fileName",
             notebookId = resolvedNotebookId.ifBlank {
-                ExportSharingManager.sanitizeFileName(displayName, defaultName = NotebookRepository.DEFAULT_NOTEBOOK_ID)
+                ExportSharingManager.sanitizeFileName(displayName, defaultName = "Notizbuch")
             },
             displayName = displayName,
             wordCount = wordCount,

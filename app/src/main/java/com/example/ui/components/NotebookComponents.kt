@@ -195,37 +195,13 @@ fun NotebookSwitcher(
                 }
             }
 
-            val duplicateSuffix = remember { Regex("""(?:\s*_\d+|\s*\(\d+\))+$""") }
-
             val orderedPrimaryNotebooks = remember(allNotebooks, activeNotebook?.id) {
                 val activeId = activeNotebook?.id
-                val rawNamesLower = allNotebooks.map {
-                    com.example.util.ExportSharingManager.stripNotebookPrefix(it.name).trim().lowercase(java.util.Locale.ROOT)
-                }.toSet()
                 allNotebooks
                     .map { nb ->
-                        val strippedPrefix = com.example.util.ExportSharingManager.stripNotebookPrefix(nb.name).trim()
-                        val withoutSuffix = strippedPrefix.replace(duplicateSuffix, "").trim()
-                        val cleanName = if (
-                            withoutSuffix != strippedPrefix &&
-                            withoutSuffix.isNotBlank() &&
-                            rawNamesLower.contains(withoutSuffix.lowercase(java.util.Locale.ROOT))
-                        ) {
-                            withoutSuffix
-                        } else {
-                            strippedPrefix.ifBlank { nb.name }
-                        }
+                        val cleanName = com.example.util.ExportSharingManager.stripNotebookPrefix(nb.name).trim()
+                            .ifBlank { nb.name }
                         if (cleanName != nb.name) nb.copy(name = cleanName) else nb
-                    }
-                    .groupBy { it.name.trim().lowercase(java.util.Locale.ROOT) }
-                    .values
-                    .mapNotNull { candidates ->
-                        if (candidates.size == 1) candidates.first()
-                        else candidates.maxByOrNull { nb ->
-                            val activeScore = if (nb.id == activeId) 1_000_000_000L else 0L
-                            val unsuffixedScore = if (!duplicateSuffix.containsMatchIn(nb.id)) 50_000_000L else 0L
-                            activeScore + unsuffixedScore + nb.wordCount.toLong() * 1000L + (nb.lastModified / 1000L)
-                        }
                     }
                     .sortedWith(
                         compareByDescending<Notebook> { it.id == activeId }
@@ -236,30 +212,13 @@ fun NotebookSwitcher(
             // Strictly only notebooks from user-selected device backup folders (excluding SYSTEM_BACKUP)
             val externalFolderBackups = remember(backupNotebooks, activeNotebook?.id) {
                 val activeId = activeNotebook?.id ?: ""
-                val rawItems = backupNotebooks
+                backupNotebooks
                     .filter { it.sourceType == BackupNotebookSourceType.EXTERNAL_FOLDER }
-                val rawNamesLower = rawItems.map {
-                    com.example.util.ExportSharingManager.stripNotebookPrefix(it.displayName).trim().lowercase(java.util.Locale.ROOT)
-                }.toSet()
-                rawItems
+                    .distinctBy { it.uniqueKey }
                     .map { entry ->
-                        val strippedPrefix = com.example.util.ExportSharingManager.stripNotebookPrefix(entry.displayName).trim()
-                        val withoutSuffix = strippedPrefix.replace(duplicateSuffix, "").trim()
-                        val cleanName = if (
-                            withoutSuffix != strippedPrefix &&
-                            withoutSuffix.isNotBlank() &&
-                            rawNamesLower.contains(withoutSuffix.lowercase(java.util.Locale.ROOT))
-                        ) {
-                            withoutSuffix
-                        } else {
-                            strippedPrefix.ifBlank { entry.displayName }
-                        }
+                        val cleanName = com.example.util.ExportSharingManager.stripNotebookPrefix(entry.displayName).trim()
+                            .ifBlank { entry.displayName }
                         if (cleanName != entry.displayName) entry.copy(displayName = cleanName) else entry
-                    }
-                    .groupBy { it.displayName.trim().lowercase(java.util.Locale.ROOT) }
-                    .values
-                    .mapNotNull { candidates ->
-                        candidates.maxByOrNull { it.wordCount.toLong() * 1000L + (it.lastModified / 1000L) }
                     }
                     .sortedWith(
                         compareByDescending<BackupNotebookEntry> {
@@ -1208,18 +1167,16 @@ fun JsonExportActionDialog(
 }
 
 /**
- * Dialog for selecting specific notebooks to export (Option 3).
+ * Dialog for selecting specific saved notebooks to export separately (Mode 2: one standalone JSON file per selected notebook).
  */
 @Composable
 fun SelectNotebooksExportDialog(
     notebooks: List<Notebook>,
     onDismiss: () -> Unit,
-    onExportCombined: (selectedIds: List<String>) -> Unit,
     onExportSeparate: (selectedIds: List<String>) -> Unit,
     appLanguage: String = "de"
 ) {
     var selectedIds by remember { mutableStateOf(notebooks.map { it.id }.toSet()) }
-    var exportMode by remember { mutableStateOf("combined") } // "combined" or "separate"
     val strings = remember(appLanguage) { AppStrings.get(appLanguage) }
     val palette = rememberNotebookDialogPalette()
 
@@ -1348,86 +1305,28 @@ fun SelectNotebooksExportDialog(
                         }
                     }
 
-                    // Export mode selection
-                    Text(
-                        text = strings.exportFormatLabel,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.onSurface,
-                        modifier = Modifier.padding(top = 4.dp)
-                    )
-
+                    // Mode 2 exports strictly one standalone JSON file per selected notebook
                     Surface(
-                        onClick = { exportMode = "combined" },
                         shape = ControlMetrics.shape,
-                        color = if (exportMode == "combined") palette.primaryContainer.copy(alpha = 0.3f) else palette.cardSurface,
-                        border = BorderStroke(
-                            if (exportMode == "combined") 1.5.dp else 1.dp,
-                            if (exportMode == "combined") palette.primary else palette.cardBorder
-                        ),
+                        color = palette.primaryContainer.copy(alpha = 0.25f),
+                        border = BorderStroke(1.dp, palette.primary.copy(alpha = 0.5f)),
                         modifier = Modifier.fillMaxWidth()
                     ) {
-                        Row(
+                        Column(
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
-                            RadioButton(
-                                selected = exportMode == "combined",
-                                onClick = { exportMode = "combined" },
-                                colors = RadioButtonDefaults.colors(selectedColor = palette.primary),
-                                modifier = Modifier.size(20.dp)
+                            Text(
+                                text = strings.exportFormatSeparate,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = palette.onSurface
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                Text(
-                                    text = strings.exportFormatCombined,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = palette.onSurface
-                                )
-                                Text(
-                                    text = strings.exportFormatCombinedSubtitle,
-                                    fontSize = 10.sp,
-                                    color = palette.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-
-                    Surface(
-                        onClick = { exportMode = "separate" },
-                        shape = ControlMetrics.shape,
-                        color = if (exportMode == "separate") palette.primaryContainer.copy(alpha = 0.3f) else palette.cardSurface,
-                        border = BorderStroke(
-                            if (exportMode == "separate") 1.5.dp else 1.dp,
-                            if (exportMode == "separate") palette.primary else palette.cardBorder
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            RadioButton(
-                                selected = exportMode == "separate",
-                                onClick = { exportMode = "separate" },
-                                colors = RadioButtonDefaults.colors(selectedColor = palette.primary),
-                                modifier = Modifier.size(20.dp)
+                            Text(
+                                text = strings.exportFormatSeparateSubtitle,
+                                fontSize = 10.sp,
+                                color = palette.onSurfaceVariant
                             )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Column {
-                                Text(
-                                    text = strings.exportFormatSeparate,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Medium,
-                                    color = palette.onSurface
-                                )
-                                Text(
-                                    text = strings.exportFormatSeparateSubtitle,
-                                    fontSize = 10.sp,
-                                    color = palette.onSurfaceVariant
-                                )
-                            }
                         }
                     }
                 }
@@ -1438,12 +1337,7 @@ fun SelectNotebooksExportDialog(
                     confirmLabel = strings.confirm,
                     onCancel = onDismiss,
                     onConfirm = {
-                        val list = selectedIds.toList()
-                        if (exportMode == "combined") {
-                            onExportCombined(list)
-                        } else {
-                            onExportSeparate(list)
-                        }
+                        onExportSeparate(selectedIds.toList())
                     },
                     palette = palette,
                     confirmEnabled = selectedIds.isNotEmpty()
@@ -1904,7 +1798,8 @@ fun FirstSearchNameNotebookDialog(
     onDismiss: () -> Unit,
     onSave: (name: String) -> Unit,
     appLanguage: String = "de",
-    errorMessage: String? = null
+    errorMessage: String? = null,
+    isSaving: Boolean = false
 ) {
     var notebookName by remember { mutableStateOf("") }
     val strings = remember(appLanguage) { AppStrings.get(appLanguage) }
@@ -1923,7 +1818,7 @@ fun FirstSearchNameNotebookDialog(
 
     CompositionLocalProvider(LocalLayoutDirection provides strings.language.layoutDirection) {
         AlertDialog(
-            onDismissRequest = onDismiss,
+            onDismissRequest = { if (!isSaving) onDismiss() },
             title = {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -1961,6 +1856,7 @@ fun FirstSearchNameNotebookDialog(
                         shape = ControlMetrics.shape,
                         value = notebookName,
                         onValueChange = { notebookName = it },
+                        enabled = !isSaving,
                         label = { Text(strings.notebookNameFieldLabel) },
                         isError = errorMessage != null,
                         singleLine = true,
@@ -1987,15 +1883,15 @@ fun FirstSearchNameNotebookDialog(
                 UnifiedTwoButtonBar(
                     cancelLabel = strings.cancel,
                     confirmLabel = strings.save,
-                    onCancel = onDismiss,
+                    onCancel = { if (!isSaving) onDismiss() },
                     onConfirm = {
                         val trimmed = notebookName.trim()
-                        if (trimmed.isNotBlank()) {
+                        if (trimmed.isNotBlank() && !isSaving) {
                             onSave(trimmed)
                         }
                     },
                     palette = palette,
-                    confirmEnabled = notebookName.trim().isNotBlank()
+                    confirmEnabled = notebookName.trim().isNotBlank() && !isSaving
                 )
             },
             containerColor = palette.dialogSurface,

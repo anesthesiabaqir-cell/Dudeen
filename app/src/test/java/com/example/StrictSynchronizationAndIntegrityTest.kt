@@ -522,7 +522,7 @@ class StrictSynchronizationAndIntegrityTest {
         val reportWithPartialFailure = FullSyncReport(
             isOverallSuccess = false,
             targets = listOf(
-                SyncTargetResult(SyncTargetType.MAIN_DATABASE, "Allgemein", 12, 1, true, null),
+                SyncTargetResult(SyncTargetType.MAIN_DATABASE, "Deutsch A1", 12, 1, true, null),
                 SyncTargetResult(SyncTargetType.SYSTEM_BACKUPS, "System_Backups", 25, 2, true, null),
                 SyncTargetResult(SyncTargetType.EXTERNAL_BACKUP_FOLDER, "/SDCardBackup", 0, 0, false, "Ordner nicht erreichbar")
             ),
@@ -546,14 +546,14 @@ class StrictSynchronizationAndIntegrityTest {
                     1 -> NotebookManagerDialog(
                         notebooks = listOf(
                             Notebook(
-                                id = "Allgemein",
-                                name = "Allgemein",
+                                id = "Deutsch A1",
+                                name = "Deutsch A1",
                                 lastModified = 1_760_000_000_000L,
                                 wordCount = 3,
-                                settings = NotebookSettings(notebookName = "Allgemein")
+                                settings = NotebookSettings(notebookName = "Deutsch A1")
                             )
                         ),
-                        activeNotebookId = "Allgemein",
+                        activeNotebookId = "Deutsch A1",
                         onDismiss = {},
                         onSelectNotebook = {},
                         onCreateNotebook = {},

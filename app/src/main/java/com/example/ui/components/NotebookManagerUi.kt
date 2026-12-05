@@ -716,6 +716,7 @@ fun NotebookManagerDialog(
 
                                     NotebookManagerSection.EXPORT -> {
                                         ExportWorkspaceSection(
+                                            hasSavedNotebooks = notebooks.isNotEmpty(),
                                             onExportAllCombined = onExportAllCombined,
                                             onExportAllSeparate = onExportAllSeparate,
                                             onExportSelectedClick = onExportSelectedClick,
@@ -1869,7 +1870,7 @@ private fun NotebookActivationCapsule(
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
-            .defaultMinSize(minHeight = 48.dp)
+            .defaultMinSize(minWidth = 48.dp, minHeight = 48.dp)
             .then(
                 if (isActive) {
                     Modifier
@@ -1888,7 +1889,7 @@ private fun NotebookActivationCapsule(
             color = bgColor,
             border = BorderStroke(borderWidth, borderColor),
             modifier = Modifier
-                .heightIn(min = 34.dp)
+                .heightIn(min = 24.dp)
                 .clip(ControlMetrics.shape)
                 .then(
                     if (isActive) {
@@ -1899,20 +1900,21 @@ private fun NotebookActivationCapsule(
                 )
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(3.5.dp)
             ) {
                 Icon(
                     imageVector = Icons.Default.Check,
                     contentDescription = null,
                     tint = checkTint,
-                    modifier = Modifier.size(15.dp)
+                    modifier = Modifier.size(12.dp)
                 )
                 Text(
                     text = labelText,
                     color = labelColor,
-                    fontSize = 12.5.sp,
+                    fontSize = 11.sp,
+                    lineHeight = 13.sp,
                     fontWeight = if (isActive) FontWeight.Bold else FontWeight.SemiBold,
                     maxLines = 1,
                     softWrap = false
@@ -2746,6 +2748,7 @@ private fun BackupsWorkspaceSection(
 
 @Composable
 private fun ExportWorkspaceSection(
+    hasSavedNotebooks: Boolean,
     onExportAllCombined: () -> Unit,
     onExportAllSeparate: () -> Unit,
     onExportSelectedClick: () -> Unit,
@@ -2784,6 +2787,7 @@ private fun ExportWorkspaceSection(
                 icon = Icons.Default.Description,
                 title = strings.exportAllCombinedTitle,
                 subtitle = strings.exportAllCombinedSubtitle,
+                enabled = hasSavedNotebooks,
                 onClick = onExportAllCombined,
                 palette = palette
             )
@@ -2792,6 +2796,7 @@ private fun ExportWorkspaceSection(
                 icon = Icons.Default.Folder,
                 title = strings.exportAllSeparateTitle,
                 subtitle = strings.exportAllSeparateSubtitle,
+                enabled = hasSavedNotebooks,
                 onClick = onExportAllSeparate,
                 palette = palette
             )
@@ -2800,6 +2805,7 @@ private fun ExportWorkspaceSection(
                 icon = Icons.Default.Checklist,
                 title = strings.exportSelectedTitle,
                 subtitle = strings.exportSelectedSubtitle,
+                enabled = hasSavedNotebooks,
                 onClick = onExportSelectedClick,
                 palette = palette
             )
@@ -2812,14 +2818,19 @@ private fun ExportOptionCard(
     icon: ImageVector,
     title: String,
     subtitle: String,
+    enabled: Boolean = true,
     onClick: () -> Unit,
     palette: NotebookDialogPalette
 ) {
     Card(
         onClick = onClick,
+        enabled = enabled,
         shape = ControlMetrics.panel,
-        colors = CardDefaults.cardColors(containerColor = palette.cardSurface),
-        border = BorderStroke(1.dp, palette.cardBorder),
+        colors = CardDefaults.cardColors(
+            containerColor = palette.cardSurface,
+            disabledContainerColor = palette.cardSurface.copy(alpha = 0.5f)
+        ),
+        border = BorderStroke(1.dp, palette.cardBorder.copy(alpha = if (enabled) 1f else 0.45f)),
         modifier = Modifier
             .fillMaxWidth()
             .heightIn(min = 68.dp)
@@ -2835,14 +2846,14 @@ private fun ExportOptionCard(
                 modifier = Modifier
                     .size(40.dp)
                     .clip(CircleShape)
-                    .background(palette.secondaryContainer)
-                    .border(1.dp, palette.primary.copy(alpha = 0.4f), CircleShape),
+                    .background(palette.secondaryContainer.copy(alpha = if (enabled) 1f else 0.5f))
+                    .border(1.dp, palette.primary.copy(alpha = if (enabled) 0.4f else 0.2f), CircleShape),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     imageVector = icon,
                     contentDescription = null,
-                    tint = palette.primary,
+                    tint = palette.primary.copy(alpha = if (enabled) 1f else 0.45f),
                     modifier = Modifier.size(20.dp)
                 )
             }

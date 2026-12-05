@@ -174,7 +174,7 @@ fun ApiKeyDialog(
     onImportHistoryFile: ((android.net.Uri) -> Unit)? = null,
     onReplaceHistoryOnImportChange: ((Boolean) -> Unit)? = null,
     onDismissImportStatus: (() -> Unit)? = null,
-    activeNotebookName: String = "Allgemein",
+    activeNotebookName: String = com.example.data.notebook.NotebookRepository.PLACEHOLDER_NOTEBOOK_NAME,
     onRenameNotebook: ((String) -> Unit)? = null,
     themeMode: String = "auto",
     onThemeModeChange: ((String) -> Unit)? = null,

@@ -223,7 +223,6 @@ class SettingsStrings(
     val removeFolderDesc: String,
     val collapseDesc: String,
     val expandDesc: String,
-    val generalNotebookDefault: String,
 
     // Color Bottom Sheet (100 Themes)
     val colorSheetTitle: String,
@@ -1218,7 +1217,7 @@ object AppStrings {
         exportAllSeparateTitle = "Einzeldateien",
         exportAllSeparateSubtitle = "Pro Notizbuch",
         exportSelectedTitle = "Auswahl",
-        exportSelectedSubtitle = "Bücher auswählen",
+        exportSelectedSubtitle = "Ausgewählte separat",
         activateNotebookAction = "Aktivieren",
         renameNotebookAction = "Umbenennen",
         exportNotebookJsonAction = "Als JSON exportieren",
@@ -1286,7 +1285,6 @@ object AppStrings {
         removeFolderDesc = "Ordner entfernen",
         collapseDesc = "Einklappen",
         expandDesc = "Ausklappen",
-        generalNotebookDefault = "Allgemein",
 
         colorSheetTitle = "Farbschema auswählen",
         colorSheetSubtitle = "100 Farbgruppen",
@@ -1483,7 +1481,7 @@ object AppStrings {
         exportAllSeparateTitle = "Separate files",
         exportAllSeparateSubtitle = "Per notebook",
         exportSelectedTitle = "Selection",
-        exportSelectedSubtitle = "Choose notebooks",
+        exportSelectedSubtitle = "Selected separately",
         activateNotebookAction = "Activate",
         renameNotebookAction = "Rename",
         exportNotebookJsonAction = "Export as JSON",
@@ -1551,7 +1549,6 @@ object AppStrings {
         removeFolderDesc = "Remove folder",
         collapseDesc = "Collapse",
         expandDesc = "Expand",
-        generalNotebookDefault = "General",
 
         colorSheetTitle = "Select Color Theme",
         colorSheetSubtitle = "100 color groups",
@@ -1748,7 +1745,7 @@ object AppStrings {
         exportAllSeparateTitle = "ملفات منفصلة",
         exportAllSeparateSubtitle = "ملف لكل دفتر",
         exportSelectedTitle = "دفاتر محددة",
-        exportSelectedSubtitle = "اختر الدفاتر",
+        exportSelectedSubtitle = "ملفات منفصلة للمحدد",
         activateNotebookAction = "تفعيل",
         renameNotebookAction = "إعادة تسمية",
         exportNotebookJsonAction = "تصدير بصيغة JSON",
@@ -1823,7 +1820,6 @@ object AppStrings {
         removeFolderDesc = "إزالة المجلد",
         collapseDesc = "طي",
         expandDesc = "توسيع",
-        generalNotebookDefault = "عام",
 
         colorSheetTitle = "اختيار سمة الألوان",
         colorSheetSubtitle = "100 مجموعة لونية في 10 فئات",
