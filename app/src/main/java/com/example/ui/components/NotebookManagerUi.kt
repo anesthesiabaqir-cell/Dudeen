@@ -59,6 +59,7 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Restore
+import androidx.compose.material.icons.filled.SelectAll
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Star
 import androidx.compose.material.icons.filled.Sync
@@ -523,55 +524,45 @@ fun NotebookManagerDialog(
 
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 if (onManualSyncClick != null) {
-                                    Surface(
+                                    IconButton(
                                         onClick = { if (!isSyncing) onManualSyncClick() },
                                         enabled = !isSyncing,
-                                        shape = CircleShape,
-                                        color = palette.cardSurfaceSubtle.copy(alpha = 0.9f),
-                                        border = BorderStroke(1.dp, palette.cardBorder),
                                         modifier = Modifier
-                                            .size(width = 52.dp, height = 48.dp)
+                                            .size(44.dp)
                                             .testTag("sync_all_notebook_manager_button")
                                     ) {
-                                        Box(contentAlignment = Alignment.Center) {
-                                            if (isSyncing) {
-                                                CircularProgressIndicator(
-                                                    modifier = Modifier.size(18.dp),
-                                                    strokeWidth = 2.dp,
-                                                    color = palette.primary
-                                                )
-                                            } else {
-                                                Icon(
-                                                    imageVector = Icons.Default.Sync,
-                                                    contentDescription = strings.syncDiscoverDesc,
-                                                    tint = palette.primary,
-                                                    modifier = Modifier.size(20.dp)
-                                                )
-                                            }
+                                        if (isSyncing) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(20.dp),
+                                                strokeWidth = 2.dp,
+                                                color = palette.primary
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Default.Sync,
+                                                contentDescription = strings.syncDiscoverDesc,
+                                                tint = palette.primary,
+                                                modifier = Modifier.size(24.dp)
+                                            )
                                         }
                                     }
                                 }
 
-                                Surface(
+                                IconButton(
                                     onClick = onDismiss,
-                                    shape = CircleShape,
-                                    color = palette.cardSurfaceSubtle.copy(alpha = 0.9f),
-                                    border = BorderStroke(1.dp, palette.cardBorder),
                                     modifier = Modifier
-                                        .size(width = 52.dp, height = 48.dp)
+                                        .size(44.dp)
                                         .testTag("close_notebook_manager_button")
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Default.Close,
-                                            contentDescription = strings.exitDialogDesc,
-                                            tint = palette.onSurfaceVariant,
-                                            modifier = Modifier.size(20.dp)
-                                        )
-                                    }
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = strings.exitDialogDesc,
+                                        tint = palette.onSurfaceVariant,
+                                        modifier = Modifier.size(24.dp)
+                                    )
                                 }
                             }
                         }
@@ -1625,122 +1616,73 @@ private fun BulkSelectionActionBar(
     onSelectAll: () -> Unit,
     onDeselectAll: () -> Unit,
     onDeleteSelected: () -> Unit,
-    onDeleteAll: () -> Unit,
+    onDeleteAll: () -> Unit = {},
     palette: NotebookDialogPalette,
     strings: SettingsStrings
 ) {
-    val allSelected = totalCount > 0 && selectedCount == totalCount
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(palette.cardSurfaceSubtle)
-            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .padding(start = 14.dp, end = 6.dp, top = 2.dp, bottom = 2.dp)
             .testTag("bulk_selection_action_bar"),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
     ) {
+        Text(
+            text = strings.selectionCountLabel(selectedCount),
+            fontSize = 13.sp,
+            fontWeight = FontWeight.Bold,
+            color = palette.primary
+        )
+
         Row(
-            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            Text(
-                text = strings.selectionCountLabel(selectedCount),
-                fontSize = 12.5.sp,
-                fontWeight = FontWeight.Bold,
-                color = palette.primary
-            )
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                OutlinedButton(
-                    onClick = if (allSelected) onDeselectAll else onSelectAll,
-                    shape = ControlMetrics.shape,
-                    border = BorderStroke(1.dp, palette.cardBorder),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                    modifier = Modifier
-                        .defaultMinSize(minHeight = 48.dp)
-                        .testTag("bulk_select_all_button")
-                ) {
-                    Text(
-                        text = if (allSelected) strings.none else strings.selectAllButton,
-                        fontSize = 11.5.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = palette.onSurface
-                    )
-                }
-
-                IconButton(
-                    onClick = onDeselectAll,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("bulk_cancel_selection_button")
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = strings.cancel,
-                        tint = palette.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Button(
-                onClick = onDeleteSelected,
-                enabled = selectedCount > 0,
-                shape = ControlMetrics.shape,
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = palette.error,
-                    contentColor = palette.onError,
-                    disabledContainerColor = palette.cardSurface,
-                    disabledContentColor = palette.onSurfaceVariant.copy(alpha = 0.5f)
-                ),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            // 1. Select All (Icon only, same color as Deselect)
+            IconButton(
+                onClick = onSelectAll,
                 modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = 48.dp)
-                    .testTag("bulk_delete_selected_button")
+                    .size(44.dp)
+                    .testTag("bulk_select_all_button")
             ) {
-                AutoSizingText(
-                    text = strings.deleteSelectedButton,
-                    maxFontSize = 12.sp,
-                    minFontSize = 9.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (selectedCount > 0) palette.onError else palette.onSurfaceVariant.copy(alpha = 0.5f)
+                Icon(
+                    imageVector = Icons.Default.SelectAll,
+                    contentDescription = strings.selectAllButton,
+                    tint = palette.primary,
+                    modifier = Modifier.size(22.dp)
                 )
             }
 
-            OutlinedButton(
-                onClick = onDeleteAll,
-                enabled = allSelected,
-                shape = ControlMetrics.shape,
-                border = BorderStroke(
-                    1.dp,
-                    if (allSelected) palette.error else palette.cardBorder.copy(alpha = 0.5f)
-                ),
-                colors = ButtonDefaults.outlinedButtonColors(
-                    contentColor = palette.error,
-                    disabledContentColor = palette.onSurfaceVariant.copy(alpha = 0.45f)
-                ),
-                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+            // 2. Delete (Red trash bin icon identical to history deletion)
+            IconButton(
+                onClick = onDeleteSelected,
+                enabled = selectedCount > 0,
                 modifier = Modifier
-                    .weight(1f)
-                    .defaultMinSize(minHeight = 48.dp)
-                    .testTag("bulk_delete_all_button")
+                    .size(44.dp)
+                    .testTag("bulk_delete_selected_button")
             ) {
-                AutoSizingText(
-                    text = strings.deleteAllSelectionButton,
-                    maxFontSize = 12.sp,
-                    minFontSize = 9.5.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = if (allSelected) palette.error else palette.onSurfaceVariant.copy(alpha = 0.45f)
+                Icon(
+                    imageVector = Icons.Default.DeleteOutline,
+                    contentDescription = strings.deleteSelectedButton,
+                    tint = if (selectedCount > 0) Color(0xFFE53935) else Color(0xFFE53935).copy(alpha = 0.4f),
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+
+            // 3. Deselect (Icon only, same color as Select All)
+            IconButton(
+                onClick = onDeselectAll,
+                modifier = Modifier
+                    .size(44.dp)
+                    .testTag("bulk_cancel_selection_button")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Close,
+                    contentDescription = strings.cancel,
+                    tint = palette.primary,
+                    modifier = Modifier.size(22.dp)
                 )
             }
         }
