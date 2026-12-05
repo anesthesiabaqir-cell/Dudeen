@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.theme.ControlMetrics
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -249,6 +250,7 @@ fun GrammarTablesSheet(
             .wrapContentHeight()
             .testTag("grammar_tables_modal_sheet")
     ) {
+        com.example.ui.theme.FrostedWindowBackdrop()
         // Rest of the window: Scrolls content only, never dismisses from reading area
         Column(
             modifier = Modifier
@@ -305,117 +307,17 @@ fun GrammarTablesSheet(
                         .testTag("grammar_header_title")
                 )
 
-                // Polished Dual-Tone Gradient Capsule for Speech Rate with Circular Speedometer Badge
-                Box(
-                    modifier = Modifier
-                        .height(38.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(
-                            Brush.horizontalGradient(
-                                colors = listOf(
-                                    GeoPrimary.copy(alpha = 0.14f),
-                                    GeoSecondary.copy(alpha = 0.08f)
-                                )
-                            )
-                        )
-                        .border(
-                            width = 1.dp,
-                            brush = Brush.horizontalGradient(
-                                colors = listOf(
-                                    GeoPrimary.copy(alpha = 0.45f),
-                                    GeoSecondary.copy(alpha = 0.28f)
-                                )
-                            ),
-                            shape = RoundedCornerShape(20.dp)
-                        )
-                        .clickable { showSpeedDialog = true }
-                        .padding(start = 5.dp, end = 9.dp)
-                        .testTag("speech_rate_button"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    Brush.linearGradient(
-                                        colors = listOf(GeoPrimary, GeoSecondary)
-                                    )
-                                )
-                                .border(1.2.dp, Color.White.copy(alpha = 0.72f), CircleShape)
-                        ) {
-                            Icon(
-                                painter = painterResource(id = R.drawable.ic_playback_speed),
-                                contentDescription = "Sprechtempo",
-                                tint = Color.White,
-                                modifier = Modifier.size(16.dp)
-                            )
-                        }
-                        Box(
-                            contentAlignment = Alignment.Center,
-                            modifier = Modifier.width(44.dp)
-                        ) {
-                            FixedTabularSpeedText(
-                                speedText = formatSpeechSpeed(ttsSpeed),
-                                color = GeoPrimary,
-                                maxFontSize = 11.5.sp,
-                                minFontSize = 8.5.sp,
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                        }
-                    }
-                }
-            }
-
-            // Unified Popup Dialog for Speech Rate Selection
-            if (showSpeedDialog) {
-                SpeechSpeedSelectionDialog(
-                    initialSpeed = ttsSpeed,
-                    onConfirmSpeed = onTtsSpeedChange,
-                    onDismiss = { showSpeedDialog = false },
-                    appLanguage = appLanguage
+                CompactSpeechSpeedCapsule(
+                    speed = ttsSpeed,
+                    onSpeedChange = onTtsSpeedChange,
+                    appLanguage = appLanguage,
+                    modifier = Modifier.testTag("speech_rate_button")
                 )
             }
 
             // Category Tabs: [ Pronouns ]  [ Prepositions ]  [ Pronunciation Guide ]
             val safeTabIndex = selectedTabIndex.coerceIn(0, (tabTitles.size - 1).coerceAtLeast(0))
-            ScrollableTabRow(
-                selectedTabIndex = safeTabIndex,
-                containerColor = GeoSurface,
-                contentColor = GeoPrimary,
-                edgePadding = 16.dp,
-                indicator = { tabPositions ->
-                    if (safeTabIndex < tabPositions.size) {
-                        TabRowDefaults.SecondaryIndicator(
-                            modifier = Modifier.tabIndicatorOffset(tabPositions[safeTabIndex]),
-                            color = GeoPrimary,
-                            height = 3.dp
-                        )
-                    }
-                },
-                divider = { HorizontalDivider(color = GeoBorder) }
-            ) {
-                tabTitles.forEachIndexed { index, title ->
-                    val isSelected = safeTabIndex == index
-                    Tab(
-                        selected = isSelected,
-                        onClick = { selectedTabIndex = index },
-                        text = {
-                            Text(
-                                text = title,
-                                fontSize = 13.5.sp,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                                color = if (isSelected) GeoPrimary else GeoOnSurfaceVariant
-                            )
-                        }
-                    )
-                }
-            }
+            TableCapsules(tabTitles, safeTabIndex, { selectedTabIndex = it })
 
             Spacer(modifier = Modifier.height(8.dp))
 
@@ -742,7 +644,7 @@ fun PremiumPrepositionCaseTableCard(
 
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = ControlMetrics.panel,
         border = BorderStroke(
             if (GeoIsBoldTheme) 1.5.dp else 1.dp,
             kasusAccentColor.copy(alpha = 0.4f)
@@ -777,7 +679,7 @@ fun PremiumPrepositionCaseTableCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(ControlMetrics.shape)
                         .background(kasusAccentColor.copy(alpha = 0.08f))
                         .padding(horizontal = 10.dp, vertical = 6.dp)
                         .horizontalScroll(mnemonicScrollState),
@@ -811,8 +713,8 @@ fun PremiumPrepositionCaseTableCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .border(1.dp, GeoBorder, RoundedCornerShape(10.dp))
+                        .clip(ControlMetrics.shape)
+                        .border(1.dp, GeoBorder, ControlMetrics.shape)
                         .background(GeoSurface)
                 ) {
                     Column {
@@ -995,7 +897,7 @@ fun PremiumTwoWayPrepositionsTableCard(
 
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = ControlMetrics.panel,
         border = BorderStroke(
             if (GeoIsBoldTheme) 1.5.dp else 1.dp,
             accentColor.copy(alpha = 0.4f)
@@ -1039,8 +941,8 @@ fun PremiumTwoWayPrepositionsTableCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .border(1.dp, GeoBorder, RoundedCornerShape(10.dp))
+                        .clip(ControlMetrics.shape)
+                        .border(1.dp, GeoBorder, ControlMetrics.shape)
                         .background(GeoSurface)
                 ) {
                     Column {
@@ -1312,7 +1214,7 @@ fun PremiumGrammarReferenceTableCard(
 
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = ControlMetrics.panel,
         border = BorderStroke(
             if (GeoIsBoldTheme) 1.5.dp else 1.dp,
             if (GeoIsBoldTheme) GeoCardRibbonColor.copy(alpha = 0.5f) else GeoBorder
@@ -1355,8 +1257,8 @@ fun PremiumGrammarReferenceTableCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(10.dp))
-                        .border(1.dp, GeoBorder, RoundedCornerShape(10.dp))
+                        .clip(ControlMetrics.shape)
+                        .border(1.dp, GeoBorder, ControlMetrics.shape)
                         .background(GeoSurface)
                 ) {
                     Column {
@@ -1469,7 +1371,7 @@ fun PremiumGrammarReferenceTableCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(ControlMetrics.shape)
                         .background(GeoPrimary.copy(alpha = 0.08f))
                         .padding(10.dp)
                         .horizontalScroll(notesScrollState),
@@ -1515,7 +1417,7 @@ fun PronunciationGuideHeader(
 ) {
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = ControlMetrics.panel,
         colors = CardDefaults.cardColors(containerColor = GeoPrimary.copy(alpha = 0.1f)),
         border = BorderStroke(1.dp, GeoPrimary.copy(alpha = 0.3f))
     ) {
@@ -1576,7 +1478,7 @@ fun PremiumPronunciationRuleCard(
 ) {
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(12.dp),
+        shape = ControlMetrics.shape,
         border = BorderStroke(1.dp, GeoBorder),
         colors = CardDefaults.cardColors(containerColor = GeoSurface),
         elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
@@ -1594,7 +1496,7 @@ fun PremiumPronunciationRuleCard(
             ) {
                 Box(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(ControlMetrics.smallShape)
                         .background(GeoPrimary)
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
@@ -1654,9 +1556,9 @@ fun PremiumPronunciationRuleCard(
 
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(ControlMetrics.shape)
                             .background(GeoSurfaceVariant)
-                            .border(1.dp, GeoBorder, RoundedCornerShape(8.dp))
+                            .border(1.dp, GeoBorder, ControlMetrics.shape)
                             .padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(4.dp)

@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.theme.ControlMetrics
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
@@ -67,6 +68,8 @@ import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.GridOn
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.TableChart
 import androidx.compose.material.icons.filled.Title
 import androidx.compose.material.icons.filled.UnfoldMore
@@ -311,7 +314,7 @@ fun PrintExportDialog(
     }
 
     // 3 Distinct Dark/Light Surface Levels & Contrast-Safe Tokens
-    val sheetSurface = MaterialTheme.colorScheme.surfaceContainerLow
+    val sheetSurface = MaterialTheme.colorScheme.surfaceContainerLow.copy(alpha = 0.96f)
     val cardSurface = MaterialTheme.colorScheme.surfaceContainer
     val controlSurface = MaterialTheme.colorScheme.surfaceContainerHigh
     val accentColor = MaterialTheme.colorScheme.primary
@@ -327,6 +330,7 @@ fun PrintExportDialog(
                 decorFitsSystemWindows = true
             )
         ) {
+            com.example.ui.theme.FrostedWindowBackdrop()
             val localView = LocalView.current
             val density = LocalDensity.current
             val dialogWindow = (localView.parent as? DialogWindowProvider)?.window
@@ -335,7 +339,7 @@ fun PrintExportDialog(
                     win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
                     win.setBackgroundDrawableResource(android.R.color.transparent)
                     win.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                    win.setDimAmount(0.84f)
+                    win.setDimAmount(0.46f)
                     @Suppress("DEPRECATION")
                     win.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
                 }
@@ -487,9 +491,7 @@ fun PrintExportDialog(
                                     ),
                                     selectedValue = selectedScope,
                                     onSelected = { selectedScope = it },
-                                    trackColor = controlSurface,
-                                    accentColor = accentColor,
-                                    primaryText = primaryText,
+
                                     mutedText = mutedText
                                 )
                             }
@@ -509,13 +511,13 @@ fun PrintExportDialog(
                                         ExportSegmentItem(
                                             value = ExportSharingManager.ExportFormat.XLSX,
                                             label = "Excel (.xlsx)",
-                                            icon = Icons.Default.TableChart,
+                                            icon = Icons.Default.GridOn,
                                             testTag = "format_excel_tab"
                                         ),
                                         ExportSegmentItem(
                                             value = ExportSharingManager.ExportFormat.PDF,
                                             label = "PDF",
-                                            icon = Icons.Default.Description,
+                                            icon = Icons.Default.PictureAsPdf,
                                             testTag = "format_pdf_tab"
                                         )
                                     ),
@@ -529,9 +531,7 @@ fun PrintExportDialog(
                                             )
                                         }
                                     },
-                                    trackColor = controlSurface,
-                                    accentColor = accentColor,
-                                    primaryText = primaryText,
+
                                     mutedText = mutedText
                                 )
                             }
@@ -557,8 +557,8 @@ fun PrintExportDialog(
                                             Row(
                                                 modifier = Modifier
                                                     .fillMaxWidth()
-                                                    .height(40.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .height(ControlMetrics.standard)
+                                                    .clip(ControlMetrics.shape)
                                                     .background(controlSurface)
                                                     .clickable { paperDropdownExpanded = true }
                                                     .padding(horizontal = 12.dp),
@@ -583,7 +583,7 @@ fun PrintExportDialog(
                                             DropdownMenu(
                                                 expanded = paperDropdownExpanded,
                                                 onDismissRequest = { paperDropdownExpanded = false },
-                                                shape = RoundedCornerShape(12.dp),
+                                                shape = ControlMetrics.shape,
                                                 containerColor = cardSurface,
                                                 border = BorderStroke(1.dp, dividerColor)
                                             ) {
@@ -622,9 +622,7 @@ fun PrintExportDialog(
                                                 ),
                                                 selectedValue = isLandscape,
                                                 onSelected = { isLandscape = it },
-                                                trackColor = controlSurface,
-                                                accentColor = accentColor,
-                                                primaryText = primaryText,
+
                                                 mutedText = mutedText
                                             )
                                         }
@@ -636,7 +634,7 @@ fun PrintExportDialog(
                             Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
+                                    .clip(ControlMetrics.shape)
                                     .background(cardSurface)
                                     .padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -746,14 +744,14 @@ fun PrintExportDialog(
                                     onClick = onDismiss,
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(48.dp)
+                                        .height(ControlMetrics.primary)
                                         .testTag("export_cancel_button"),
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                     colors = ButtonDefaults.outlinedButtonColors(
                                         containerColor = controlSurface,
                                         contentColor = primaryText
                                     ),
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = ControlMetrics.shape,
                                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                                 ) {
                                     Icon(
@@ -765,8 +763,8 @@ fun PrintExportDialog(
                                     Spacer(modifier = Modifier.width(5.dp))
                                     AutoSizingText(
                                         text = strings.cancel,
-                                        maxFontSize = 13.sp,
-                                        minFontSize = 9.5.sp,
+                                        maxFontSize = 12.sp,
+                                        minFontSize = 10.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = primaryText
                                     )
@@ -792,14 +790,14 @@ fun PrintExportDialog(
                                     },
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(48.dp)
+                                        .height(ControlMetrics.primary)
                                         .testTag("export_share_button"),
                                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                     colors = ButtonDefaults.outlinedButtonColors(
                                         containerColor = controlSurface,
                                         contentColor = primaryText
                                     ),
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = ControlMetrics.shape,
                                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                                 ) {
                                     Icon(
@@ -811,8 +809,8 @@ fun PrintExportDialog(
                                     Spacer(modifier = Modifier.width(5.dp))
                                     AutoSizingText(
                                         text = strings.share,
-                                        maxFontSize = 13.sp,
-                                        minFontSize = 9.5.sp,
+                                        maxFontSize = 12.sp,
+                                        minFontSize = 10.sp,
                                         fontWeight = FontWeight.Medium,
                                         color = primaryText
                                     )
@@ -843,13 +841,13 @@ fun PrintExportDialog(
                                     },
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(48.dp)
+                                        .height(ControlMetrics.primary)
                                         .testTag("export_save_button"),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = accentColor,
                                         contentColor = MaterialTheme.colorScheme.onPrimary
                                     ),
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = ControlMetrics.shape,
                                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp)
                                 ) {
                                     Icon(
@@ -861,8 +859,8 @@ fun PrintExportDialog(
                                     Spacer(modifier = Modifier.width(5.dp))
                                     AutoSizingText(
                                         text = strings.confirm,
-                                        maxFontSize = 13.sp,
-                                        minFontSize = 9.5.sp,
+                                        maxFontSize = 12.sp,
+                                        minFontSize = 10.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onPrimary
                                     )
@@ -915,7 +913,9 @@ fun PrintExportDialog(
                 previewBodyFontFamily = bodyFontFamily,
                 previewBodyFontColorHex = bodyFontColorHex,
                 previewHeaderFontFamily = headerFontFamily,
-                previewHeaderFontColorHex = headerFontColorHex
+                previewHeaderFontColorHex = headerFontColorHex,
+                previewFontTarget = target.takeUnless { isTableTarget },
+                previewTableSeed = exportTableSeedColorHex
             )
         }
 
@@ -955,58 +955,22 @@ private fun <T> ExportSegmentedRow(
     items: List<ExportSegmentItem<T>>,
     selectedValue: T,
     onSelected: (T) -> Unit,
-    trackColor: Color,
-    accentColor: Color,
-    primaryText: Color,
     mutedText: Color
 ) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
-            .background(trackColor)
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        items.forEach { item ->
-            val isSelected = item.value == selectedValue
-            Row(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(34.dp)
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(if (isSelected) accentColor.copy(alpha = 0.18f) else Color.Transparent)
-                    .border(
-                        width = if (isSelected) 1.dp else 0.dp,
-                        color = if (isSelected) accentColor else Color.Transparent,
-                        shape = RoundedCornerShape(8.dp)
-                    )
-                    .clickable { onSelected(item.value) }
-                    .padding(horizontal = 6.dp)
-                    .let { mod -> if (item.testTag != null) mod.testTag(item.testTag) else mod },
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.Center
-            ) {
+    LabeledCapsules(items.map { it.label }, items.indexOfFirst { it.value == selectedValue }, { onSelected(items[it].value) },
+        iconAndGap = if (items.any { it.icon != null }) 24.dp else 0.dp, tag = { items[it].testTag.orEmpty() }) { index, isSelected ->
+        val item = items[index]
+        Row(Modifier.padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (item.icon != null) {
                     Icon(
                         imageVector = item.icon,
                         contentDescription = null,
-                        tint = if (isSelected) accentColor else mutedText,
-                        modifier = Modifier.size(15.dp)
+                        tint = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else mutedText,
+                        modifier = Modifier.size(18.dp)
                     )
                     Spacer(modifier = Modifier.width(6.dp))
                 }
-                Text(
-                    text = item.label,
-                    fontSize = 12.5.sp,
-                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                    color = if (isSelected) accentColor else mutedText,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+                CapsuleLabel(item.label)
         }
     }
 }
@@ -1087,8 +1051,8 @@ private fun FontConfigSubsection(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(40.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .height(ControlMetrics.standard)
+                        .clip(ControlMetrics.shape)
                         .background(controlSurface)
                         .clickable { fontDropdownExpanded = true }
                         .padding(horizontal = 12.dp)
@@ -1119,7 +1083,7 @@ private fun FontConfigSubsection(
                 DropdownMenu(
                     expanded = fontDropdownExpanded,
                     onDismissRequest = { fontDropdownExpanded = false },
-                    shape = RoundedCornerShape(12.dp),
+                    shape = ControlMetrics.shape,
                     containerColor = menuSurface,
                     border = BorderStroke(1.dp, dividerColor)
                 ) {
@@ -1164,8 +1128,8 @@ private fun FontConfigSubsection(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .height(40.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .height(ControlMetrics.standard)
+                    .clip(ControlMetrics.shape)
                     .background(controlSurface)
                     .clickable { onSizeSelectorClicked() }
                     .padding(horizontal = 12.dp)
@@ -1204,9 +1168,9 @@ private fun FontConfigSubsection(
                 Box(
                     modifier = Modifier
                         .size(22.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(ControlMetrics.smallShape)
                         .background(Color(colorInt))
-                        .border(1.dp, dividerColor, RoundedCornerShape(6.dp))
+                        .border(1.dp, dividerColor, ControlMetrics.smallShape)
                 )
             }
         )
@@ -1251,9 +1215,9 @@ private fun UnifiedTypographyPreview(
     Box(
         modifier = modifier
             .wrapContentWidth()
-            .clip(RoundedCornerShape(8.dp))
+            .clip(ControlMetrics.shape)
             .background(Color.White)
-            .border(1.dp, dividerColor, RoundedCornerShape(8.dp))
+            .border(1.dp, dividerColor, ControlMetrics.shape)
             .padding(horizontal = 12.dp, vertical = 6.dp)
             .testTag(testTag),
         contentAlignment = Alignment.CenterStart
@@ -1299,7 +1263,7 @@ private fun UnifiedExportColorRow(
         modifier = Modifier
             .fillMaxWidth()
             .defaultMinSize(minHeight = 42.dp)
-            .clip(RoundedCornerShape(10.dp))
+            .clip(ControlMetrics.shape)
             .background(controlSurface)
             .clickable { onOpenColorWheel() }
             .padding(start = 12.dp, end = 6.dp, top = 8.dp, bottom = 8.dp)
@@ -1334,7 +1298,7 @@ private fun UnifiedExportColorRow(
         Box(
             modifier = Modifier
                 .size(32.dp)
-                .clip(RoundedCornerShape(8.dp))
+                .clip(ControlMetrics.shape)
                 .background(accentColor.copy(alpha = 0.12f)),
             contentAlignment = Alignment.Center
         ) {
@@ -1381,7 +1345,7 @@ private fun ExportTableColorConfigCard(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
+            .clip(ControlMetrics.shape)
             .background(cardSurface)
             .padding(14.dp)
             .testTag("export_table_color_card"),
@@ -1424,7 +1388,7 @@ private fun ExportTableColorConfigCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(10.dp))
+                .clip(ControlMetrics.shape)
                 .background(controlSurface)
                 .padding(3.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp),
@@ -1441,13 +1405,13 @@ private fun ExportTableColorConfigCard(
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .height(34.dp)
-                        .clip(RoundedCornerShape(8.dp))
+                        .height(ControlMetrics.compact)
+                        .clip(ControlMetrics.shape)
                         .background(if (isSelected) accentColor.copy(alpha = 0.18f) else Color.Transparent)
                         .border(
                             width = if (isSelected) 1.dp else 0.dp,
                             color = if (isSelected) accentColor else Color.Transparent,
-                            shape = RoundedCornerShape(8.dp)
+                            shape = ControlMetrics.shape
                         )
                         .clickable { onModeChanged(vividOption) }
                         .padding(horizontal = 8.dp)
@@ -1497,11 +1461,11 @@ private fun ExportTableColorConfigCard(
                     modifier = Modifier
                         .width(64.dp)
                         .height(22.dp)
-                        .clip(RoundedCornerShape(6.dp))
+                        .clip(ControlMetrics.smallShape)
                         .border(
                             width = 0.75.dp,
                             color = Color(palette.tier3MajorBorderColorInt).copy(alpha = 0.75f),
-                            shape = RoundedCornerShape(6.dp)
+                            shape = ControlMetrics.smallShape
                         )
                         .testTag("export_table_color_strip"),
                     verticalAlignment = Alignment.CenterVertically
@@ -1569,13 +1533,13 @@ private fun FileNameFieldWithSuffix(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(44.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .height(ControlMetrics.primary)
+                .clip(ControlMetrics.shape)
                 .background(controlSurface)
                 .border(
                     width = if (isFocused) 1.5.dp else 0.dp,
                     color = if (isFocused) accentColor else Color.Transparent,
-                    shape = RoundedCornerShape(10.dp)
+                    shape = ControlMetrics.shape
                 ),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1743,6 +1707,7 @@ private fun FontSizePickerDialog(
             decorFitsSystemWindows = false
         )
     ) {
+        com.example.ui.theme.FrostedWindowBackdrop()
         val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
         SideEffect {
             dialogWindow?.let { win ->
@@ -1785,7 +1750,7 @@ private fun FontSizePickerDialog(
                     ) { focusManager.clearFocus() }
                     .testTag("font_size_dialog")
                     .testTag("font_size_sheet"),
-                shape = RoundedCornerShape(14.dp),
+                shape = ControlMetrics.panel,
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 tonalElevation = 6.dp,
                 border = BorderStroke(1.dp, GeoBorder)
@@ -1853,13 +1818,13 @@ private fun FontSizePickerDialog(
                                         modifier = Modifier
                                             .weight(1f)
                                             .height(30.dp)
-                                            .clip(RoundedCornerShape(6.dp))
+                                            .clip(ControlMetrics.smallShape)
                                             .background(MaterialTheme.colorScheme.surface)
                                             .border(
                                                 width = if (isSelected) 1.5.dp else 1.dp,
                                                 color = if (isSelected) MaterialTheme.colorScheme.primary
                                                 else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
-                                                shape = RoundedCornerShape(6.dp)
+                                                shape = ControlMetrics.smallShape
                                             )
                                             .clickable {
                                                 selectedSize = sz
@@ -1906,7 +1871,7 @@ private fun FontSizePickerDialog(
                                 selectedSize = newSz
                                 customInputText = if (newSz % 1f == 0f) newSz.toInt().toString() else newSz.toString()
                             },
-                            shape = RoundedCornerShape(8.dp),
+                            shape = ControlMetrics.shape,
                             containerColor = MaterialTheme.colorScheme.surfaceVariant,
                             activeContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
                             borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
@@ -1957,13 +1922,13 @@ private fun FontSizePickerDialog(
                                 Row(
                                     modifier = Modifier
                                         .width(100.dp)
-                                        .height(38.dp)
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .height(ControlMetrics.standard)
+                                        .clip(ControlMetrics.shape)
                                         .background(MaterialTheme.colorScheme.surface)
                                         .border(
                                             width = 1.dp,
                                             color = MaterialTheme.colorScheme.primary,
-                                            shape = RoundedCornerShape(8.dp)
+                                            shape = ControlMetrics.shape
                                         )
                                         .padding(horizontal = 8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -2006,7 +1971,7 @@ private fun FontSizePickerDialog(
                                 selectedSize = newSz
                                 customInputText = if (newSz % 1f == 0f) newSz.toInt().toString() else newSz.toString()
                             },
-                            shape = RoundedCornerShape(8.dp),
+                            shape = ControlMetrics.shape,
                             containerColor = MaterialTheme.colorScheme.surfaceVariant,
                             activeContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
                             borderColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f),
@@ -2037,17 +2002,17 @@ private fun FontSizePickerDialog(
                             onClick = onDismiss,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(42.dp)
+                                .height(ControlMetrics.standard)
                                 .testTag("font_size_cancel_button"),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = ControlMetrics.shape,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface)
                         ) {
                             AutoSizingText(
                                 text = strings.cancel,
-                                maxFontSize = 13.sp,
-                                minFontSize = 9.5.sp,
+                                maxFontSize = 12.sp,
+                                minFontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
@@ -2066,9 +2031,9 @@ private fun FontSizePickerDialog(
                             },
                             modifier = Modifier
                                 .weight(1f)
-                                .height(42.dp)
+                                .height(ControlMetrics.standard)
                                 .testTag("font_size_confirm_button"),
-                            shape = RoundedCornerShape(10.dp),
+                            shape = ControlMetrics.shape,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
@@ -2077,8 +2042,8 @@ private fun FontSizePickerDialog(
                         ) {
                             AutoSizingText(
                                 text = strings.confirm,
-                                maxFontSize = 13.sp,
-                                minFontSize = 9.5.sp,
+                                maxFontSize = 12.sp,
+                                minFontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onPrimary
                             )

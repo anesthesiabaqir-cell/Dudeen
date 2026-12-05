@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.theme.ControlMetrics
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -102,7 +103,7 @@ fun SentenceResultView(
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp)
             .testTag("sentence_result_card"),
-        shape = RoundedCornerShape(16.dp),
+        shape = ControlMetrics.panel,
         border = BorderStroke(
             if (GeoIsBoldTheme) 1.5.dp else 1.dp,
             if (GeoIsBoldTheme) GeoCardRibbonColor.copy(alpha = 0.55f) else GeoBorder
@@ -210,33 +211,28 @@ fun SentenceResultView(
                         append(cleanMeaning)
                     }
                 }
-                Text(
-                    text = annotatedText,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = 14.5.sp,
-                        color = GeoOnSurfaceVariant,
-                        lineHeight = 21.sp,
-                        textAlign = if (isArabic) TextAlign.End else TextAlign.Start
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("sentence_translation"),
-                    softWrap = true
-                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = annotatedText,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 14.5.sp,
+                            color = GeoOnSurfaceVariant,
+                            lineHeight = 21.sp,
+                            textAlign = if (isArabic) TextAlign.End else TextAlign.Start
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("sentence_translation"),
+                        softWrap = true
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    CopyResultButton(cleanMeaning, size = 30.dp, iconSize = 16.dp, testTag = "copy_ai_translation")
+                }
             }
 
-            if (currentManualTranslation.isNotBlank()) {
-                Spacer(modifier = Modifier.height(4.dp))
-                ManualTranslationDisplay(
-                    manualTranslation = currentManualTranslation,
-                    isDark = isDark,
-                    fontSize = 14.5.sp,
-                    testTag = "sentence_manual_translation"
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
             ManualTranslationInputRow(
+                    isDark = LocalIsDarkTheme.current,
+                    displayTag = "sentence_manual_translation",
                 currentManualTranslation = currentManualTranslation,
                 onSave = onSaveManualTranslation
             )
@@ -245,73 +241,8 @@ fun SentenceResultView(
                 resolveSentenceExamples(result)
             }
 
-            val textColor = GeoOnSurface
-            val layoutData = remember(examples, accentColor, textColor, isDark) {
-                calculateSentenceListLayout(
-                    examples = examples,
-                    accentColor = accentColor,
-                    textColor = textColor,
-                    isDark = isDark
-                )
-            }
-
-            // Subtle Horizontal Divider before Examples (replaces date)
-            if (examples.isNotEmpty()) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 7.dp),
-                    thickness = 0.8.dp,
-                    color = if (isDark) Color(0xFF383838) else Color(0xFFE8E8E8)
-                )
-
-                // Upper examples: wrap naturally onto multiple lines
-                layoutData.upperExamples.forEachIndexed { index, annotated ->
-                    if (index > 0) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                    }
-                    Text(
-                        text = annotated,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                        softWrap = true
-                    )
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-            } else {
-                Spacer(modifier = Modifier.height(10.dp))
-            }
-
-            // Bottom Row: Adjacent Horizontally Scrolling Text (if active) + Satz Badge (NO date)
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (layoutData.adjacentContent != null) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        Text(
-                            text = layoutData.adjacentContent,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 12.sp,
-                                color = GeoOnSurface
-                            ),
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.testTag("adjacent_sentence_example_text")
-                        )
-                    }
-                    // Horizontal safe margin of at least 12dp between text and badge
-                    Spacer(modifier = Modifier.width(12.dp))
-                } else {
-                    Spacer(modifier = Modifier.weight(1f))
-                }
-
+            SpokenExamples(examples, onSpeak, currentlySpokenId, false)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 // Satz badge (Pill-style, fixed at bottom-right)
                 NounGenderBadge(
                     gender = "Satz",
@@ -345,7 +276,7 @@ fun AdjektivResultView(
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp)
             .testTag("adjektiv_result_card"),
-        shape = RoundedCornerShape(16.dp),
+        shape = ControlMetrics.panel,
         border = BorderStroke(
             if (GeoIsBoldTheme) 1.5.dp else 1.dp,
             if (GeoIsBoldTheme) GeoCardRibbonColor.copy(alpha = 0.55f) else GeoBorder
@@ -561,105 +492,36 @@ fun AdjektivResultView(
                         append(cleanMeaning)
                     }
                 }
-                Text(
-                    text = translationAnnotated,
-                    style = MaterialTheme.typography.bodyMedium.copy(
-                        fontSize = 14.5.sp,
-                        color = GeoOnSurfaceVariant,
-                        lineHeight = 21.sp,
-                        textAlign = if (isArabic) TextAlign.End else TextAlign.Start
-                    ),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("adjektiv_translation"),
-                    softWrap = true
-                )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = translationAnnotated,
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 14.5.sp,
+                            color = GeoOnSurfaceVariant,
+                            lineHeight = 21.sp,
+                            textAlign = if (isArabic) TextAlign.End else TextAlign.Start
+                        ),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("adjektiv_translation"),
+                        softWrap = true
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    CopyResultButton(cleanMeaning, size = 30.dp, iconSize = 16.dp, testTag = "copy_ai_translation")
+                }
             }
 
-            if (currentManualTranslation.isNotBlank()) {
-                Spacer(modifier = Modifier.height(4.dp))
-                ManualTranslationDisplay(
-                    manualTranslation = currentManualTranslation,
-                    isDark = isDark,
-                    fontSize = 14.5.sp,
-                    testTag = "adjektiv_manual_translation"
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
             ManualTranslationInputRow(
+                    isDark = LocalIsDarkTheme.current,
+                    displayTag = "adjektiv_manual_translation",
                 currentManualTranslation = currentManualTranslation,
                 onSave = onSaveManualTranslation
             )
 
             // 4. Examples (with wrapping until the level of the turquoise label, then horizontal scrolling)
             val examples = result.examples
-            val textColor = GeoOnSurface
-            val layoutData = remember(examples, accentColor, textColor, isDark) {
-                calculateSentenceListLayout(
-                    examples = examples,
-                    accentColor = accentColor,
-                    textColor = textColor,
-                    isDark = isDark
-                )
-            }
-
-            if (examples.isNotEmpty()) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 7.dp),
-                    thickness = 0.8.dp,
-                    color = if (isDark) Color(0xFF383838) else Color(0xFFE8E8E8)
-                )
-
-                // Upper examples: wrap naturally onto multiple lines
-                layoutData.upperExamples.forEachIndexed { index, annotated ->
-                    if (index > 0) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                    }
-                    Text(
-                        text = annotated,
-                        style = MaterialTheme.typography.bodySmall.copy(
-                            fontSize = 12.sp,
-                            lineHeight = 16.sp
-                        ),
-                        modifier = Modifier.fillMaxWidth(),
-                        softWrap = true
-                    )
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-            } else {
-                Spacer(modifier = Modifier.height(10.dp))
-            }
-
-            // Bottom Row: Adjacent Horizontally Scrolling Text (if active) + Turquoise Adjektiv Label
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (layoutData.adjacentContent != null) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .horizontalScroll(rememberScrollState()),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        Text(
-                            text = layoutData.adjacentContent,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 12.sp,
-                                color = GeoOnSurface
-                            ),
-                            maxLines = 1,
-                            softWrap = false,
-                            modifier = Modifier.testTag("adjacent_adjektiv_example_text")
-                        )
-                    }
-                    // Horizontal safe margin of at least 12dp between text and label
-                    Spacer(modifier = Modifier.width(12.dp))
-                } else {
-                    Spacer(modifier = Modifier.weight(1f))
-                }
-
+            SpokenExamples(examples, onSpeak, currentlySpokenId, false)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 // Adjektiv pill-style label (Fixed turquoise, white text, 12dp safe margin)
                 NounGenderBadge(
                     gender = "Adjektiv",
@@ -958,7 +820,7 @@ fun NomenListResultView(
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp)
             .testTag("nomen_list_result_card"),
-        shape = RoundedCornerShape(16.dp),
+        shape = ControlMetrics.panel,
         border = BorderStroke(
             if (GeoIsBoldTheme) 1.5.dp else 1.dp,
             if (GeoIsBoldTheme) GeoCardRibbonColor.copy(alpha = 0.55f) else GeoBorder
@@ -1066,125 +928,38 @@ fun NomenListResultView(
                         append(rawMeaning)
                     }
                 }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(vertical = 4.dp)
-                        .horizontalScroll(rememberScrollState()),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    Text(
-                        text = annotatedTranslation,
-                        style = MaterialTheme.typography.bodyMedium.copy(
-                            fontSize = 14.5.sp,
-                            color = GeoOnSurfaceVariant
-                        ),
-                        softWrap = false,
-                        modifier = Modifier.testTag("nomen_list_translation")
-                    )
-                }
-            }
-
-            if (currentManualTranslation.isNotBlank()) {
-                Spacer(modifier = Modifier.height(2.dp))
-                ManualTranslationDisplay(
-                    manualTranslation = currentManualTranslation,
-                    isDark = isDark,
-                    fontSize = 14.5.sp,
-                    testTag = "nomen_list_manual_translation"
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-            ManualTranslationInputRow(
-                currentManualTranslation = currentManualTranslation,
-                onSave = onSaveManualTranslation
-            )
-
-            // Subtle Horizontal Divider before Examples
-            if (examples.isNotEmpty()) {
-                HorizontalDivider(
-                    modifier = Modifier.padding(vertical = 7.dp),
-                    thickness = 0.8.dp,
-                    color = if (isDark) Color(0xFF383838) else Color(0xFFE8E8E8)
-                )
-
-                // Upper examples: horizontally scrollable without text wrapping, with audio pronunciation button
-                layoutData.upperExamples.forEachIndexed { index, annotated ->
-                    if (index > 0) {
-                        Spacer(modifier = Modifier.height(4.dp))
-                    }
-                    val exSentence = examples.getOrNull(index)?.sentence ?: annotated.text
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = annotated,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 12.sp,
-                                lineHeight = 16.sp
-                            ),
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        val exSpeakerId = "nomen_list_ex_${result.word.hashCode()}_$index"
-                        val isPlayingEx = currentlySpokenId != null && currentlySpokenId == exSpeakerId
-                        Box(
-                            modifier = Modifier
-                                .size(20.dp)
-                                .clip(CircleShape)
-                                .background(if (isPlayingEx) Color(0xFFFFCDD2) else Color(0xFFEEEEEE))
-                                .clickable { onSpeak(exSentence, exSpeakerId) }
-                                .testTag("pronounce_nomen_ex_$index"),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = if (isPlayingEx) Icons.Default.Stop else Icons.AutoMirrored.Filled.VolumeUp,
-                                contentDescription = null,
-                                tint = if (isPlayingEx) Color(0xFFD32F2F) else Color(0xFF757575),
-                                modifier = Modifier.size(12.dp)
-                            )
-                        }
-                    }
-                }
-                Spacer(modifier = Modifier.height(6.dp))
-            } else {
-                Spacer(modifier = Modifier.height(10.dp))
-            }
-
-            // Bottom Row: Adjacent Horizontally Scrolling Text (if active) + Wörter / Wort Badge
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                if (layoutData.adjacentContent != null) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                     Box(
                         modifier = Modifier
                             .weight(1f)
+                            .padding(vertical = 4.dp)
                             .horizontalScroll(rememberScrollState()),
                         contentAlignment = Alignment.CenterStart
                     ) {
                         Text(
-                            text = layoutData.adjacentContent,
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontSize = 12.sp,
-                                color = GeoOnSurface
+                            text = annotatedTranslation,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 14.5.sp,
+                                color = GeoOnSurfaceVariant
                             ),
-                            maxLines = 1,
                             softWrap = false,
-                            modifier = Modifier.testTag("adjacent_example_text")
+                            modifier = Modifier.testTag("nomen_list_translation")
                         )
                     }
-                    // Horizontal safe margin of at least 12dp between text and badge
-                    Spacer(modifier = Modifier.width(12.dp))
-                } else {
-                    Spacer(modifier = Modifier.weight(1f))
+                    Spacer(Modifier.width(6.dp))
+                    CopyResultButton(rawMeaning, size = 30.dp, iconSize = 16.dp, testTag = "copy_ai_translation")
                 }
+            }
 
+            ManualTranslationInputRow(
+                    isDark = LocalIsDarkTheme.current,
+                    displayTag = "nomen_list_manual_translation",
+                currentManualTranslation = currentManualTranslation,
+                onSave = onSaveManualTranslation
+            )
+
+            SpokenExamples(examples, onSpeak, currentlySpokenId, true)
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                 // Wörter / Wort badge (Yellow pill-style theme, fixed at bottom-right)
                 val isMultipleWords = remember(result.word) { com.example.data.model.isMultipleWordsInput(result.word) }
                 val badgeText = if (isMultipleWords) "Wörter" else "Wort"
@@ -1327,7 +1102,7 @@ fun DeclensionResultView(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 6.dp),
-            shape = RoundedCornerShape(16.dp),
+            shape = ControlMetrics.panel,
             border = BorderStroke(
                 if (GeoIsBoldTheme) 1.5.dp else 1.dp,
                 if (GeoIsBoldTheme) GeoCardRibbonColor.copy(alpha = 0.55f) else GeoBorder
@@ -1616,79 +1391,20 @@ fun DeclensionResultView(
                                 )
                             }
                         }
+                        CopyResultButton(meaningText, size = 30.dp, iconSize = 16.dp, testTag = "copy_ai_translation")
                     }
                 }
 
-                if (currentManualTranslation.isNotBlank()) {
-                    val isDark = LocalIsDarkTheme.current
-                    Spacer(modifier = Modifier.height(4.dp))
-                    ManualTranslationDisplay(
-                        manualTranslation = currentManualTranslation,
-                        isDark = isDark,
-                        fontSize = 14.sp,
-                        textColor = GeoOnSurface,
-                        testTag = "noun_manual_translation"
-                    )
-                }
-
-                // Row 4: Manual translation input row (appears only in search result card)
-                Spacer(modifier = Modifier.height(8.dp))
                 ManualTranslationInputRow(
+                    isDark = LocalIsDarkTheme.current,
+                    displayTag = "noun_manual_translation",
                     currentManualTranslation = currentManualTranslation,
                     onSave = onSaveManualTranslation
                 )
 
                 // Row 5: Example sentence (left) and colored Gender label (bottom-right)
-                val firstExample = remember(result.examples) {
-                    result.examples.firstOrNull()?.sentence?.trim().orEmpty()
-                }
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    if (firstExample.isNotBlank()) {
-                        Row(
-                            modifier = Modifier
-                                .weight(1f, fill = false)
-                                .horizontalScroll(rememberScrollState()),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "• $firstExample",
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontSize = 12.5.sp,
-                                    color = GeoOnSurfaceVariant
-                                ),
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            val exSpeakerId = "noun_first_example_${result.word.hashCode()}"
-                            val isPlayingEx = currentlySpokenId != null && currentlySpokenId == exSpeakerId
-                            Box(
-                                modifier = Modifier
-                                    .size(20.dp)
-                                    .clip(CircleShape)
-                                    .background(if (isPlayingEx) Color(0xFFFFCDD2) else Color(0xFFEEEEEE))
-                                    .clickable { onSpeak(firstExample, exSpeakerId) }
-                                    .testTag("pronounce_noun_example"),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = if (isPlayingEx) Icons.Default.Stop else Icons.AutoMirrored.Filled.VolumeUp,
-                                    contentDescription = null,
-                                    tint = if (isPlayingEx) Color(0xFFD32F2F) else Color(0xFF757575),
-                                    modifier = Modifier.size(12.dp)
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                    } else {
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
-
+                SpokenExamples(result.examples, onSpeak, currentlySpokenId, false)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
                     NounGenderBadge(gender = result.gender)
                 }
             }
@@ -1696,91 +1412,24 @@ fun DeclensionResultView(
 
         Spacer(modifier = Modifier.height(8.dp))
 
-        // Geometric Segmented Tabs: Singular / Plural / Both (single-line no-wrap)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .clip(RoundedCornerShape(20.dp))
-                .background(GeoSurfaceVariant)
-                .border(1.dp, GeoBorder, RoundedCornerShape(20.dp))
-                .padding(4.dp)
-        ) {
-            TabRow(
-                selectedTabIndex = selectedTab,
-                containerColor = Color.Transparent,
-                divider = {},
-                indicator = { tabPositions ->
-                    TabRowDefaults.SecondaryIndicator(
-                        Modifier
-                            .tabIndicatorOffset(tabPositions[selectedTab])
-                            .clip(RoundedCornerShape(16.dp)),
-                        color = GeoPrimary,
-                        height = 3.dp
-                    )
-                }
-            ) {
-                Tab(
-                    selected = selectedTab == 0,
-                    onClick = { onTabSelected(0) },
-                    selectedContentColor = GeoOnPrimaryContainer,
-                    unselectedContentColor = GeoOnSurfaceVariant,
-                    text = {
-                        Text(
-                            text = "Singular",
-                            fontWeight = if (selectedTab == 0) FontWeight.Bold else FontWeight.Medium,
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    },
-                    modifier = Modifier.testTag("tab_singular")
-                )
-                Tab(
-                    selected = selectedTab == 1,
-                    onClick = { onTabSelected(1) },
-                    selectedContentColor = GeoOnPrimaryContainer,
-                    unselectedContentColor = GeoOnSurfaceVariant,
-                    text = {
-                        Text(
-                            text = "Plural",
-                            fontWeight = if (selectedTab == 1) FontWeight.Bold else FontWeight.Medium,
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    },
-                    modifier = Modifier.testTag("tab_plural")
-                )
-                Tab(
-                    selected = selectedTab == 2,
-                    onClick = { onTabSelected(2) },
-                    selectedContentColor = GeoOnPrimaryContainer,
-                    unselectedContentColor = GeoOnSurfaceVariant,
-                    text = {
-                        Text(
-                            text = "Beiden",
-                            fontWeight = if (selectedTab == 2) FontWeight.Bold else FontWeight.Medium,
-                            fontSize = 13.sp,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    },
-                    modifier = Modifier.testTag("tab_both")
-                )
-            }
-        }
+        TableCapsules(listOf("Singular", "Plural", "Beide"), selectedTab, onTabSelected,
+            tag = { listOf("tab_singular", "tab_plural", "tab_both")[it] })
 
         Spacer(modifier = Modifier.height(12.dp))
 
         // Tables display with Geometric Grid
-        when (selectedTab) {
-            0 -> DeclensionTableCard(group = result.singular, isPlural = false, onSpeak = onSpeak, currentlySpokenText = currentlySpokenText, currentlySpokenId = currentlySpokenId)
-            1 -> DeclensionTableCard(group = result.plural, isPlural = true, onSpeak = onSpeak, currentlySpokenText = currentlySpokenText, currentlySpokenId = currentlySpokenId)
-            2 -> {
-                DeclensionTableCard(group = result.singular, isPlural = false, onSpeak = onSpeak, currentlySpokenText = currentlySpokenText, currentlySpokenId = currentlySpokenId)
-                Spacer(modifier = Modifier.height(14.dp))
-                DeclensionTableCard(group = result.plural, isPlural = true, onSpeak = onSpeak, currentlySpokenText = currentlySpokenText, currentlySpokenId = currentlySpokenId)
+        androidx.compose.animation.Crossfade(selectedTab,
+            animationSpec = androidx.compose.animation.core.tween(145), label = "Table transition") { page ->
+            Column {
+                when (page) {
+                    0 -> DeclensionTableCard(group = result.singular, isPlural = false, onSpeak = onSpeak, currentlySpokenText = currentlySpokenText, currentlySpokenId = currentlySpokenId)
+                    1 -> DeclensionTableCard(group = result.plural, isPlural = true, onSpeak = onSpeak, currentlySpokenText = currentlySpokenText, currentlySpokenId = currentlySpokenId)
+                    2 -> {
+                        DeclensionTableCard(group = result.singular, isPlural = false, onSpeak = onSpeak, currentlySpokenText = currentlySpokenText, currentlySpokenId = currentlySpokenId)
+                        Spacer(modifier = Modifier.height(14.dp))
+                        DeclensionTableCard(group = result.plural, isPlural = true, onSpeak = onSpeak, currentlySpokenText = currentlySpokenText, currentlySpokenId = currentlySpokenId)
+                    }
+                }
             }
         }
     }
@@ -1803,7 +1452,7 @@ fun DeclensionTableCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(16.dp),
+        shape = ControlMetrics.panel,
         border = BorderStroke(
             if (GeoIsBoldTheme) 1.5.dp else 1.dp,
             if (GeoIsBoldTheme) GeoCardRibbonColor.copy(alpha = 0.55f) else GeoBorder
@@ -2129,4 +1778,23 @@ private fun TableGridDivider() {
             .width(1.dp)
             .background(GeoBorder)
     )
+}
+
+@Composable
+private fun SpokenExamples(examples: List<WordExample>, speak: (String, String) -> Unit, playing: String?, includeWord: Boolean) {
+    if (examples.isNotEmpty()) HorizontalDivider(Modifier.padding(vertical = 5.dp), color = GeoBorder)
+    examples.forEachIndexed { index, example ->
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(createSentenceAnnotated(example, GeoOnSurfaceVariant, GeoPrimary, GeoOnSurface),
+                modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+            val parts = if (includeWord) listOf(example.word, example.sentence) else listOf(example.sentence)
+            parts.filter { it.isNotBlank() }.distinct().forEach { text ->
+                val id = "result_example_${index}_${text.hashCode()}"
+                androidx.compose.material3.IconButton(onClick = { speak(text, id) }) {
+                    Icon(if (id == playing) Icons.Default.Stop else Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = text, tint = GeoPrimary, modifier = Modifier.size(17.dp))
+                }
+            }
+        }
+    }
 }

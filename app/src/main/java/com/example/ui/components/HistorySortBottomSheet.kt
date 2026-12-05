@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.theme.ControlMetrics
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -11,7 +12,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -100,8 +102,6 @@ fun HistorySortBottomSheet(
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val strings = remember(appLanguage) { AppStrings.get(appLanguage) }
-    val categoryNames = remember(strings) { strings.historyCategories() }
-    val currentCategoryName = categoryNames.getOrElse(selectedCategoryIndex) { strings.historyTitle }
 
     // DatePicker dialog state
     var showDatePickerDialog by remember { mutableStateOf(false) }
@@ -135,10 +135,11 @@ fun HistorySortBottomSheet(
         dragHandle = null,
         modifier = Modifier.testTag("history_sort_bottom_sheet")
     ) {
+        com.example.ui.theme.FrostedWindowBackdrop()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
+                .verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 12.dp)
         ) {
             // Header Row: Compact Title + Current Category Tag + Close
             Row(
@@ -176,21 +177,7 @@ fun HistorySortBottomSheet(
                         softWrap = false
                     )
 
-                    Box(
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(GeoSurfaceVariant)
-                            .padding(horizontal = 7.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = currentCategoryName,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = GeoPrimary,
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                    }
+
                 }
 
                 IconButton(
@@ -259,12 +246,10 @@ fun HistorySortBottomSheet(
                 softWrap = false
             )
 
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                availableCriteria.forEach { field ->
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                availableCriteria.chunked(2).forEach { pair ->
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    pair.forEach { field ->
                     val isSelected = effectiveField == field
                     val icon = when (field) {
                         HistorySortField.DATE -> Icons.Default.CalendarToday
@@ -273,25 +258,15 @@ fun HistorySortBottomSheet(
                         HistorySortField.TYPE -> Icons.Default.Category
                     }
 
-                    SortCriterionChip(
-                        label = field.label(appLanguage),
-                        icon = icon,
-                        isSelected = isSelected,
-                        onClick = {
-                            if (isSelected) {
-                                // Tapping the active criterion toggles between ascending & descending
-                                val newDirection = if (currentSortOption.direction == SortDirection.DESCENDING) {
-                                    SortDirection.ASCENDING
-                                } else {
-                                    SortDirection.DESCENDING
-                                }
-                                onSortOptionChanged(currentSortOption.copy(direction = newDirection))
-                            } else {
-                                onSortOptionChanged(currentSortOption.copy(field = field))
-                            }
-                        },
+                    SortDirectionChip(
+                        label = field.label(appLanguage), icon = icon, isSelected = isSelected,
+                        onClick = { onSortOptionChanged(currentSortOption.copy(field = field)) },
+                        modifier = Modifier.weight(1f),
                         testTag = "sort_field_${field.name.lowercase(Locale.ROOT)}"
                     )
+                    }
+                    if (pair.size == 1) Spacer(Modifier.weight(1f))
+                    }
                 }
             }
 
@@ -360,9 +335,9 @@ fun HistorySortBottomSheet(
 
                             Row(
                                 modifier = Modifier
-                                    .clip(RoundedCornerShape(8.dp))
+                                    .clip(ControlMetrics.shape)
                                     .background(GeoPrimaryContainer)
-                                    .border(1.dp, GeoPrimary, RoundedCornerShape(8.dp))
+                                    .border(1.dp, GeoPrimary, ControlMetrics.shape)
                                     .clickable { showDatePickerDialog = true }
                                     .padding(horizontal = 8.dp, vertical = 6.dp)
                                     .testTag("date_picker_trigger"),
@@ -415,10 +390,10 @@ fun HistorySortBottomSheet(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(36.dp)
-                                .clip(RoundedCornerShape(8.dp))
+                                .height(ControlMetrics.compact)
+                                .clip(ControlMetrics.shape)
                                 .background(GeoSurfaceVariant)
-                                .border(1.dp, GeoBorder, RoundedCornerShape(8.dp))
+                                .border(1.dp, GeoBorder, ControlMetrics.shape)
                                 .clickable { isGenusDropdownExpanded = true }
                                 .padding(horizontal = 10.dp)
                                 .testTag("genus_dropdown_button"),
@@ -450,7 +425,7 @@ fun HistorySortBottomSheet(
                         DropdownMenu(
                             expanded = isGenusDropdownExpanded,
                             onDismissRequest = { isGenusDropdownExpanded = false },
-                            shape = RoundedCornerShape(14.dp),
+                            shape = ControlMetrics.panel,
                             containerColor = GeoSurface,
                             border = BorderStroke(1.dp, GeoBorder)
                         ) {
@@ -510,17 +485,17 @@ fun HistorySortBottomSheet(
                     },
                     modifier = Modifier
                         .weight(1f)
-                        .height(42.dp)
+                        .height(ControlMetrics.standard)
                         .testTag("sort_reset_button"),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = ControlMetrics.shape,
                     border = BorderStroke(1.dp, GeoBorder),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = GeoOnSurface),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                 ) {
                     AutoSizingText(
                         text = strings.cancel,
-                        maxFontSize = 13.sp,
-                        minFontSize = 9.5.sp,
+                        maxFontSize = 12.sp,
+                        minFontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = GeoOnSurface
                     )
@@ -530,9 +505,9 @@ fun HistorySortBottomSheet(
                     onClick = onDismissRequest,
                     modifier = Modifier
                         .weight(1f)
-                        .height(42.dp)
+                        .height(ControlMetrics.standard)
                         .testTag("sort_apply_button"),
-                    shape = RoundedCornerShape(10.dp),
+                    shape = ControlMetrics.shape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = MaterialTheme.colorScheme.primary,
                         contentColor = MaterialTheme.colorScheme.onPrimary
@@ -541,8 +516,8 @@ fun HistorySortBottomSheet(
                 ) {
                     AutoSizingText(
                         text = strings.confirm,
-                        maxFontSize = 13.sp,
-                        minFontSize = 9.5.sp,
+                        maxFontSize = 12.sp,
+                        minFontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = MaterialTheme.colorScheme.onPrimary
                     )
@@ -573,16 +548,16 @@ fun HistorySortBottomSheet(
                         onClick = { showDatePickerDialog = false },
                         modifier = Modifier
                             .weight(1f)
-                            .height(42.dp),
-                        shape = RoundedCornerShape(10.dp),
+                            .height(ControlMetrics.standard),
+                        shape = ControlMetrics.shape,
                         border = BorderStroke(1.dp, GeoBorder),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = GeoOnSurface),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                     ) {
                         AutoSizingText(
                             text = strings.cancel,
-                            maxFontSize = 13.sp,
-                            minFontSize = 9.5.sp,
+                            maxFontSize = 12.sp,
+                            minFontSize = 10.sp,
                             color = GeoOnSurface,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -601,9 +576,9 @@ fun HistorySortBottomSheet(
                         },
                         modifier = Modifier
                             .weight(1f)
-                            .height(42.dp)
+                            .height(ControlMetrics.standard)
                             .testTag("date_picker_confirm"),
-                        shape = RoundedCornerShape(10.dp),
+                        shape = ControlMetrics.shape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
@@ -612,8 +587,8 @@ fun HistorySortBottomSheet(
                     ) {
                         AutoSizingText(
                             text = strings.confirm,
-                            maxFontSize = 13.sp,
-                            minFontSize = 9.5.sp,
+                            maxFontSize = 12.sp,
+                            minFontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onPrimary
                         )
@@ -640,13 +615,13 @@ private fun SortDirectionChip(
 
     Row(
         modifier = modifier
-            .height(36.dp)
-            .clip(RoundedCornerShape(8.dp))
+            .height(ControlMetrics.compact)
+            .clip(ControlMetrics.shape)
             .background(GeoSurfaceVariant)
             .border(
                 if (isSelected) 1.5.dp else 1.dp,
                 if (isSelected) GeoPrimary else if (GeoIsBoldTheme) GeoGlowColor.copy(alpha = 0.5f) else GeoBorder,
-                RoundedCornerShape(8.dp)
+                ControlMetrics.shape
             )
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp)
@@ -673,52 +648,6 @@ private fun SortDirectionChip(
 }
 
 @Composable
-private fun SortCriterionChip(
-    label: String,
-    isSelected: Boolean,
-    onClick: () -> Unit,
-    icon: ImageVector,
-    testTag: String = ""
-) {
-    val textColor = if (isSelected) GeoPrimary else GeoOnSurfaceVariant
-    val iconColor = if (isSelected) GeoPrimary else GeoOnSurfaceVariant
-
-    Row(
-        modifier = Modifier
-            .height(32.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(GeoSurfaceVariant)
-            .border(
-                if (isSelected) 1.5.dp else 1.dp,
-                if (isSelected) GeoPrimary else if (GeoIsBoldTheme) GeoGlowColor.copy(alpha = 0.5f) else GeoBorder,
-                RoundedCornerShape(8.dp)
-            )
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 4.dp)
-            .testTag(testTag),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.Center
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = null,
-            tint = iconColor,
-            modifier = Modifier.size(13.dp)
-        )
-        Spacer(modifier = Modifier.width(4.dp))
-
-        Text(
-            text = label,
-            fontSize = 11.sp,
-            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-            color = textColor,
-            maxLines = 1,
-            softWrap = false
-        )
-    }
-}
-
-@Composable
 private fun SubOptionChip(
     label: String,
     isSelected: Boolean,
@@ -730,12 +659,12 @@ private fun SubOptionChip(
     Box(
         modifier = Modifier
             .height(28.dp)
-            .clip(RoundedCornerShape(6.dp))
+            .clip(ControlMetrics.smallShape)
             .background(GeoSurfaceVariant)
             .border(
                 if (isSelected) 1.5.dp else 1.dp,
                 if (isSelected) GeoPrimary else GeoBorder,
-                RoundedCornerShape(6.dp)
+                ControlMetrics.smallShape
             )
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp)

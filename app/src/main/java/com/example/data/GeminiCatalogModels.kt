@@ -40,6 +40,7 @@ enum class CatalogFallbackReason {
  * never implies offline text generation.
  */
 sealed interface CatalogUiState {
+    data class Saved(val fetchedAtMillis: Long) : CatalogUiState
     data object Loading : CatalogUiState
 
     data class Fresh(

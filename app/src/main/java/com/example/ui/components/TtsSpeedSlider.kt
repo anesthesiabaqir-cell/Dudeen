@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.theme.ControlMetrics
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.wrapContentHeight
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -43,6 +45,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -69,12 +72,29 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import android.content.Context
+import android.database.ContentObserver
+import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.R
 import com.example.ui.i18n.AppStrings
 import com.example.ui.i18n.LocalAppLanguage
@@ -91,6 +111,7 @@ import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.round
+import kotlin.math.roundToInt
 
 const val MIN_SPEECH_SPEED = 0.25f
 const val MAX_SPEECH_SPEED = 2.0f
@@ -179,7 +200,7 @@ fun HoldRepeatStepButton(
     enabled: Boolean = true,
     initialDelayMillis: Long = 220L,
     repeatIntervalMillis: Long = 100L,
-    shape: Shape = RoundedCornerShape(10.dp),
+    shape: Shape = ControlMetrics.shape,
     containerColor: Color = GeoSurface,
     activeContainerColor: Color = GeoPrimary.copy(alpha = 0.16f),
     borderColor: Color = GeoPrimary.copy(alpha = 0.35f),
@@ -271,8 +292,9 @@ fun SpeechSpeedSelectionDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        com.example.ui.theme.FrostedWindowBackdrop()
         Card(
-            shape = RoundedCornerShape(14.dp),
+            shape = ControlMetrics.panel,
             colors = CardDefaults.cardColors(
                 containerColor = MaterialTheme.colorScheme.surfaceContainer
             ),
@@ -316,7 +338,7 @@ fun SpeechSpeedSelectionDialog(
                                 val isSelected = (round(tempSpeed * 20f) == round(preset * 20f))
                                 Surface(
                                     onClick = { tempSpeed = preset },
-                                    shape = RoundedCornerShape(10.dp),
+                                    shape = ControlMetrics.shape,
                                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                                     border = BorderStroke(
                                         if (isSelected) 1.5.dp else 1.dp,
@@ -324,7 +346,7 @@ fun SpeechSpeedSelectionDialog(
                                     ),
                                     modifier = Modifier
                                         .weight(1f)
-                                        .height(38.dp)
+                                        .height(ControlMetrics.standard)
                                 ) {
                                     Box(
                                         contentAlignment = Alignment.Center,
@@ -386,13 +408,13 @@ fun SpeechSpeedSelectionDialog(
                                 tempSpeed = stepSpeechSpeed(tempSpeed, -SPEECH_SPEED_STEP)
                             },
                             enabled = canDecreaseCustom,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = ControlMetrics.shape,
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             activeContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
                             borderColor = GeoBorder,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(40.dp)
+                                .height(ControlMetrics.standard)
                                 .testTag("grammar_speed_minus")
                         ) {
                             Icon(
@@ -404,12 +426,12 @@ fun SpeechSpeedSelectionDialog(
                         }
 
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
+                            shape = ControlMetrics.shape,
                             color = MaterialTheme.colorScheme.surfaceContainerLowest,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.7f)),
                             modifier = Modifier
                                 .width(96.dp)
-                                .height(40.dp)
+                                .height(ControlMetrics.standard)
                         ) {
                             Box(
                                 contentAlignment = Alignment.Center,
@@ -432,13 +454,13 @@ fun SpeechSpeedSelectionDialog(
                                 tempSpeed = stepSpeechSpeed(tempSpeed, +SPEECH_SPEED_STEP)
                             },
                             enabled = canIncreaseCustom,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = ControlMetrics.shape,
                             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
                             activeContainerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
                             borderColor = GeoBorder,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(40.dp)
+                                .height(ControlMetrics.standard)
                                 .testTag("grammar_speed_plus")
                         ) {
                             Icon(
@@ -459,12 +481,12 @@ fun SpeechSpeedSelectionDialog(
                 ) {
                     OutlinedButton(
                         onClick = onDismiss,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = ControlMetrics.shape,
                         border = BorderStroke(1.dp, GeoBorder),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.onSurface),
                         modifier = Modifier
                             .weight(1f)
-                            .height(42.dp),
+                            .height(ControlMetrics.standard),
                         contentPadding = PaddingValues(horizontal = 8.dp)
                     ) {
                         AutoSizingText(
@@ -485,14 +507,14 @@ fun SpeechSpeedSelectionDialog(
                             onConfirmSpeed(tempSpeed)
                             onDismiss()
                         },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = ControlMetrics.shape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary,
                             contentColor = MaterialTheme.colorScheme.onPrimary
                         ),
                         modifier = Modifier
                             .weight(1f)
-                            .height(42.dp),
+                            .height(ControlMetrics.standard),
                         contentPadding = PaddingValues(horizontal = 8.dp)
                     ) {
                         AutoSizingText(
@@ -548,7 +570,7 @@ fun SmoothLinearSpeedSlider(
     val haloColor = GeoPrimary.copy(alpha = if (isDragging) 0.24f else 0.14f)
 
     BoxWithConstraints(
-        modifier = modifier.height(34.dp),
+        modifier = modifier.height(ControlMetrics.compact),
         contentAlignment = Alignment.Center
     ) {
         val density = LocalDensity.current
@@ -679,13 +701,13 @@ fun SprechTempoControl(
         }
     }
 
-    Card(
-        shape = RoundedCornerShape(12.dp),
-        border = BorderStroke(1.dp, GeoBorder),
-        colors = CardDefaults.cardColors(
-            containerColor = GeoSurfaceVariant
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
+    val surface = MaterialTheme.colorScheme.surfaceContainerHigh
+    val capsuleShape = RoundedCornerShape(26.dp)
+
+    Surface(
+        shape = capsuleShape,
+        color = surface,
+        border = BorderStroke(1.2.dp, GeoBorder),
         modifier = modifier
             .fillMaxWidth()
             .testTag("sprech_tempo_container")
@@ -693,27 +715,35 @@ fun SprechTempoControl(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 10.dp, vertical = 6.dp),
+                .padding(horizontal = 14.dp, vertical = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Icon(
-                    painter = painterResource(id = R.drawable.ic_playback_speed),
-                    contentDescription = null,
-                    tint = GeoPrimary,
+                Box(
+                    contentAlignment = Alignment.Center,
                     modifier = Modifier
-                        .size(16.dp)
-                        .testTag("sprech_tempo_icon")
-                )
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(GeoPrimary.copy(alpha = 0.15f))
+                ) {
+                    Icon(
+                        painter = painterResource(id = R.drawable.ic_playback_speed),
+                        contentDescription = null,
+                        tint = GeoPrimary,
+                        modifier = Modifier
+                            .size(14.dp)
+                            .testTag("sprech_tempo_icon")
+                    )
+                }
 
                 Text(
                     text = strings.speechTempoTitle,
-                    fontSize = 11.5.sp,
-                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Bold,
                     color = GeoOnSurface,
                     maxLines = 1,
                     softWrap = false,
@@ -762,9 +792,9 @@ fun SprechTempoControl(
                 modifier = Modifier
                     .width(56.dp)
                     .height(28.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .clip(ControlMetrics.shape)
                     .background(GeoPrimary.copy(alpha = 0.12f))
-                    .border(1.dp, GeoPrimary.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                    .border(1.dp, GeoPrimary.copy(alpha = 0.35f), ControlMetrics.shape)
                     .clickable { showSpeedDialog = true }
                     .padding(horizontal = 4.dp)
                     .testTag("sprech_tempo_value")
@@ -850,9 +880,9 @@ fun TtsSpeedSlider(
             modifier = Modifier
                 .width(54.dp)
                 .height(28.dp)
-                .clip(RoundedCornerShape(10.dp))
+                .clip(ControlMetrics.shape)
                 .background(GeoPrimary.copy(alpha = 0.12f))
-                .border(1.dp, GeoPrimary.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
+                .border(1.dp, GeoPrimary.copy(alpha = 0.35f), ControlMetrics.shape)
                 .clickable { showSpeedDialog = true }
                 .padding(horizontal = 4.dp)
                 .testTag("tts_speed_value_label")
@@ -879,3 +909,290 @@ fun TtsSpeedSlider(
         )
     }
 }
+
+/**
+ * Unified compact speech-speed capsule used identically on both the Home screen
+ * and the Grammar Tables window. Reuses Deklo's playback speed icon, tabular
+ * speed readout, capsule styling, and opens the shared SpeechSpeedSelectionDialog.
+ */
+@Composable
+fun CompactSpeechSpeedCapsule(
+    speed: Float,
+    onSpeedChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    appLanguage: String = LocalAppLanguage.current
+) {
+    val strings = remember(appLanguage) { AppStrings.get(appLanguage) }
+    var showSpeedDialog by remember { mutableStateOf(false) }
+
+    Surface(
+        onClick = { showSpeedDialog = true },
+        shape = ControlMetrics.dialog,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.2.dp, GeoBorder),
+        modifier = modifier
+            .minimumInteractiveComponentSize()
+            .height(ControlMetrics.compact)
+            .testTag("speech_speed_capsule_button")
+    ) {
+        Row(
+            modifier = Modifier.padding(start = 7.dp, end = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(7.dp)
+        ) {
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(GeoPrimary.copy(alpha = 0.15f))
+            ) {
+                Icon(
+                    painter = painterResource(id = R.drawable.ic_playback_speed),
+                    contentDescription = strings.speechTempoTitle,
+                    tint = GeoPrimary,
+                    modifier = Modifier
+                        .size(15.dp)
+                        .testTag("speech_speed_capsule_icon")
+                )
+            }
+            FixedTabularSpeedText(
+                speedText = formatSpeechSpeed(speed),
+                color = GeoPrimary,
+                maxFontSize = 12.sp,
+                minFontSize = 8.5.sp,
+                modifier = Modifier
+                    .width(44.dp)
+                    .testTag("speech_speed_capsule_text")
+            )
+        }
+    }
+
+    if (showSpeedDialog) {
+        SpeechSpeedSelectionDialog(
+            initialSpeed = speed,
+            onConfirmSpeed = onSpeedChange,
+            onDismiss = { showSpeedDialog = false },
+            appLanguage = appLanguage
+        )
+    }
+}
+
+/**
+ * Speech speed slider capsule placed alongside CompactSpeechSpeedCapsule on the Home screen.
+ * Shares the exact same speech speed setting, range (0.25x - 2.00x), and increments (0.05x).
+ * Updates speed immediately as the user drags and syncs bidirectionally with the speed button.
+ */
+@Composable
+fun SpeechSpeedSliderBar(
+    speed: Float,
+    onSpeedChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    appLanguage: String = LocalAppLanguage.current
+) {
+    val strings = remember(appLanguage) { AppStrings.get(appLanguage) }
+    var isDragging by remember { mutableStateOf(false) }
+    var dragSpeed by remember(speed) {
+        mutableFloatStateOf(speed.coerceIn(MIN_SPEECH_SPEED, MAX_SPEECH_SPEED))
+    }
+
+    LaunchedEffect(speed) {
+        if (!isDragging) {
+            dragSpeed = speed.coerceIn(MIN_SPEECH_SPEED, MAX_SPEECH_SPEED)
+        }
+    }
+
+    val effectiveSpeed = if (isDragging) dragSpeed else speed.coerceIn(MIN_SPEECH_SPEED, MAX_SPEECH_SPEED)
+    val targetFraction = ((effectiveSpeed - MIN_SPEECH_SPEED) / (MAX_SPEECH_SPEED - MIN_SPEECH_SPEED)).coerceIn(0f, 1f)
+    val animatedFraction by animateFloatAsState(
+        targetValue = targetFraction,
+        animationSpec = tween(durationMillis = if (isDragging) 0 else 95),
+        label = "speech_speed_fraction"
+    )
+    val visualFraction = if (isDragging) targetFraction else animatedFraction
+    val thumbRadiusDp by animateDpAsState(
+        targetValue = if (isDragging) 8.5.dp else 7.dp,
+        animationSpec = tween(durationMillis = 95),
+        label = "speech_speed_thumb_radius"
+    )
+
+    val activeStartColor = GeoPrimary
+    val activeEndColor = GeoSecondary
+    val inactiveTrackColor = GeoOnSurfaceVariant.copy(alpha = 0.22f)
+    val haloColor = GeoPrimary.copy(alpha = if (isDragging) 0.24f else 0.14f)
+
+    Surface(
+        shape = ControlMetrics.dialog,
+        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+        border = BorderStroke(1.2.dp, GeoBorder),
+        modifier = modifier
+            .height(ControlMetrics.compact)
+            .testTag("speech_speed_slider_bar")
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = 7.dp, end = 9.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            // Speedometer icon inside circle matching CompactSpeechSpeedCapsule
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .size(24.dp)
+                    .clip(CircleShape)
+                    .background(GeoPrimary.copy(alpha = 0.15f))
+            ) {
+                Icon(
+                    painter = painterResource(id = R.drawable.ic_playback_speed),
+                    contentDescription = strings.speechSpeedTitle,
+                    tint = GeoPrimary,
+                    modifier = Modifier
+                        .size(15.dp)
+                        .testTag("speech_speed_slider_icon")
+                )
+            }
+
+            // Visible localized label "Speech speed" (Sprech-Tempo / Speech Speed / سرعة النطق)
+            Text(
+                text = strings.speechSpeedTitle,
+                style = MaterialTheme.typography.labelMedium.copy(
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold
+                ),
+                color = GeoOnSurface,
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier
+                    .padding(horizontal = 2.dp)
+                    .testTag("speech_speed_slider_label")
+            )
+
+            // Slider track
+            BoxWithConstraints(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(ControlMetrics.compact)
+                    .semantics { contentDescription = strings.speechSpeedTitle }
+                    .testTag("speech_speed_control_slider"),
+                contentAlignment = Alignment.Center
+            ) {
+                val density = LocalDensity.current
+                val widthPx = with(density) { maxWidth.toPx() }
+                val thumbPadPx = with(density) { 9.dp.toPx() }
+                val usableWidth = (widthPx - thumbPadPx * 2f).coerceAtLeast(1f)
+
+                fun mapPointerXToSpeed(pointerX: Float): Float {
+                    val fraction = ((pointerX - thumbPadPx) / usableWidth).coerceIn(0f, 1f)
+                    val raw = MIN_SPEECH_SPEED + fraction * (MAX_SPEECH_SPEED - MIN_SPEECH_SPEED)
+                    return (round(raw * 20f) / 20f).coerceIn(MIN_SPEECH_SPEED, MAX_SPEECH_SPEED)
+                }
+
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .pointerInput(widthPx) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { startOffset ->
+                                    isDragging = true
+                                    val snapped = mapPointerXToSpeed(startOffset.x)
+                                    dragSpeed = snapped
+                                    onSpeedChange(snapped)
+                                },
+                                onHorizontalDrag = { change, _ ->
+                                    change.consume()
+                                    val snapped = mapPointerXToSpeed(change.position.x)
+                                    dragSpeed = snapped
+                                    onSpeedChange(snapped)
+                                },
+                                onDragEnd = {
+                                    isDragging = false
+                                    onSpeedChange(dragSpeed)
+                                },
+                                onDragCancel = {
+                                    isDragging = false
+                                    onSpeedChange(dragSpeed)
+                                }
+                            )
+                        }
+                        .pointerInput(widthPx) {
+                            detectTapGestures(
+                                onTap = { tapOffset ->
+                                    val snapped = mapPointerXToSpeed(tapOffset.x)
+                                    dragSpeed = snapped
+                                    onSpeedChange(snapped)
+                                }
+                            )
+                        }
+                ) {
+                    val padPx = 9.dp.toPx()
+                    val trackWidth = (size.width - padPx * 2f).coerceAtLeast(1f)
+                    val centerY = size.height / 2f
+                    val trackHeight = 5.5.dp.toPx()
+                    val trackRadius = trackHeight / 2f
+                    val thumbCenterX = padPx + trackWidth * visualFraction.coerceIn(0f, 1f)
+                    val thumbRadiusPx = thumbRadiusDp.toPx()
+
+                    drawRoundRect(
+                        color = inactiveTrackColor,
+                        topLeft = Offset(padPx, centerY - trackRadius),
+                        size = Size(trackWidth, trackHeight),
+                        cornerRadius = CornerRadius(trackRadius, trackRadius)
+                    )
+
+                    val activeWidth = (thumbCenterX - padPx).coerceAtLeast(0f)
+                    if (activeWidth > 0.5f) {
+                        drawRoundRect(
+                            brush = Brush.horizontalGradient(
+                                colors = listOf(activeStartColor, activeEndColor),
+                                startX = padPx,
+                                endX = padPx + trackWidth
+                            ),
+                            topLeft = Offset(padPx, centerY - trackRadius),
+                            size = Size(activeWidth, trackHeight),
+                            cornerRadius = CornerRadius(trackRadius, trackRadius)
+                        )
+                    }
+
+                    drawCircle(
+                        color = haloColor,
+                        radius = thumbRadiusPx + 3.5.dp.toPx(),
+                        center = Offset(thumbCenterX, centerY)
+                    )
+
+                    drawCircle(
+                        color = Color.White.copy(alpha = 0.94f),
+                        radius = thumbRadiusPx + 1.5.dp.toPx(),
+                        center = Offset(thumbCenterX, centerY)
+                    )
+
+                    drawCircle(
+                        color = activeStartColor,
+                        radius = thumbRadiusPx,
+                        center = Offset(thumbCenterX, centerY)
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Backwards compatibility alias for VolumeControlBar.
+ */
+@Deprecated("Use SpeechSpeedSliderBar instead", ReplaceWith("SpeechSpeedSliderBar(1.0f, {}, modifier, appLanguage)"))
+@Composable
+fun VolumeControlBar(
+    modifier: Modifier = Modifier,
+    appLanguage: String = LocalAppLanguage.current
+) {
+    SpeechSpeedSliderBar(
+        speed = 1.0f,
+        onSpeedChange = {},
+        modifier = modifier,
+        appLanguage = appLanguage
+    )
+}
+

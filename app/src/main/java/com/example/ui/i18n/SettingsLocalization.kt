@@ -396,7 +396,7 @@ class SettingsStrings(
     val translationArabicLabel: String get() = translationLanguageArabic
     val colorSchemeButtonDesc: String get() = colorSheetTitle
     val exportButtonDesc: String get() = exportDialogTitle
-    val apiKeyRequiredTitle: String get() = apiKeyBannerTitle
+    fun apiKeyRequiredTitle(provider: com.example.data.ModelProvider): String = apiKeyBannerTitle.replace("%s", provider.displayName)
     val apiKeyRequiredSubtitle: String get() = apiKeyBannerSubtitle
     val settingsButtonLabel: String get() = apiKeyBannerButton
     val clearSearchInputDesc: String get() = clearKeyButton
@@ -682,6 +682,11 @@ class SettingsStrings(
         state: com.example.data.CatalogUiState,
         nowMillis: Long = System.currentTimeMillis()
     ): String = when (state) {
+        is com.example.data.CatalogUiState.Saved -> when (language) {
+            AppLanguage.AR -> "قائمة محفوظة • ${formatCatalogAge(state.fetchedAtMillis, nowMillis)}"
+            AppLanguage.DE -> "Gespeicherte Liste • ${formatCatalogAge(state.fetchedAtMillis, nowMillis)}"
+            AppLanguage.EN -> "Saved list • ${formatCatalogAge(state.fetchedAtMillis, nowMillis)}"
+        }
         is com.example.data.CatalogUiState.Loading -> loadingModelsStatus
 
         is com.example.data.CatalogUiState.Fresh -> {
@@ -727,10 +732,10 @@ class SettingsStrings(
                     AppLanguage.DE -> "Kein API-Schlüssel — gespeicherte Liste ($age)$staleTag. Textgenerierung erfordert Schlüssel und Verbindung."
                 }
                 com.example.data.CatalogFallbackReason.SERVER_ERROR -> when (language) {
-                    AppLanguage.EN -> "Google server error — showing saved list ($age)$staleTag. Text generation requires an active connection."
-                    AppLanguage.AR -> "خطأ في خادم Google — يتم عرض القائمة المحفوظة ($age)$staleTag. توليد النصوص يتطلب اتصالاً نشطاً."
-                    AppLanguage.DE -> "Google-Serverfehler — gespeicherte Liste ($age)$staleTag. Textgenerierung erfordert eine aktive Verbindung."
-                }
+                    AppLanguage.EN -> "Refresh failed • Saved list ($age)"
+                    AppLanguage.AR -> "تعذّر التحديث • آخر قائمة محفوظة ($age)"
+                    AppLanguage.DE -> "Abruf fehlgeschlagen • Gespeicherte Liste ($age)"
+                } + state.detailMessage?.let { " • $it" }.orEmpty()
                 com.example.data.CatalogFallbackReason.EMPTY_COMPATIBLE -> when (language) {
                     AppLanguage.EN -> "No compatible text models returned by Google — showing your last saved list."
                     AppLanguage.AR -> "لم يُرجع Google نماذج نصوص متوافقة — يتم عرض آخر قائمة محفوظة."
@@ -763,10 +768,10 @@ class SettingsStrings(
         is com.example.data.CatalogUiState.ServerError -> {
             val codeSuffix = state.statusCode?.let { " ($it)" }.orEmpty()
             when (language) {
-                AppLanguage.EN -> "Google server error$codeSuffix — tap Refresh to try again."
-                AppLanguage.AR -> "خطأ في خادم Google$codeSuffix — اضغط تحديث للمحاولة مجدداً."
-                AppLanguage.DE -> "Google-Serverfehler$codeSuffix — tippen Sie auf Aktualisieren."
-            }
+                AppLanguage.EN -> "Catalog request failed$codeSuffix"
+                AppLanguage.AR -> "تعذّر جلب القائمة$codeSuffix"
+                AppLanguage.DE -> "Katalogabruf fehlgeschlagen$codeSuffix"
+            } + state.message?.let { " • $it" }.orEmpty()
         }
 
         is com.example.data.CatalogUiState.EmptyCompatible -> if (state.hasPreviousCache) {
@@ -790,22 +795,19 @@ class SettingsStrings(
         }
     }
 
-    fun generationErrorMessage(state: com.example.data.GenerationErrorState): String = when (state) {
-        is com.example.data.GenerationErrorState.MissingKey -> when (language) {
-            AppLanguage.EN -> "No API key configured."
-            AppLanguage.AR -> "لم يتم إعداد مفتاح API."
-            AppLanguage.DE -> "Kein API-Schlüssel eingerichtet."
-        }
+    fun generationErrorMessage(state: com.example.data.GenerationErrorState,
+        provider: com.example.data.ModelProvider = com.example.data.ModelProvider.GEMINI): String = when (state) {
+        is com.example.data.GenerationErrorState.MissingKey -> apiKeyRequiredTitle(provider)
 
         is com.example.data.GenerationErrorState.Offline,
         is com.example.data.GenerationErrorState.Timeout -> when (language) {
-            AppLanguage.EN -> "Unable to reach Google. Check your connection."
-            AppLanguage.AR -> "تعذر الاتصال بـ Google. تحقق من الإنترنت."
-            AppLanguage.DE -> "Keine Verbindung zu Google. Prüfe dein Internet."
+            AppLanguage.EN -> "Unable to reach ${provider.displayName}. Check your connection."
+            AppLanguage.AR -> "تعذر الاتصال بـ ${provider.displayName}. تحقق من الإنترنت."
+            AppLanguage.DE -> "Keine Verbindung zu ${provider.displayName}. Prüfe dein Internet."
         }
 
         is com.example.data.GenerationErrorState.AuthError -> {
-            val keyDesc = keySourceDisplayName(state.keySource)
+            val keyDesc = if (provider == com.example.data.ModelProvider.GEMINI) keySourceDisplayName(state.keySource) else provider.displayName
             when (language) {
                 AppLanguage.EN -> "API key rejected ($keyDesc). Update key in Settings."
                 AppLanguage.AR -> "تم رفض مفتاح API ($keyDesc). يرجى تحديث المفتاح في الإعدادات."
@@ -826,14 +828,14 @@ class SettingsStrings(
         }
 
         is com.example.data.GenerationErrorState.ServerOverloaded -> when (language) {
-            AppLanguage.EN -> "Google servers are temporarily experiencing high demand. All available models were tried — please try again shortly."
-            AppLanguage.AR -> "خادم Google مزدحم مؤقتاً. تمت تجربة جميع النماذج المتاحة، يرجى المحاولة بعد قليل."
-            AppLanguage.DE -> "Google-Server vorübergehend überlastet. Alle verfügbaren Modelle wurden getestet – bitte später erneut versuchen."
+            AppLanguage.EN -> "${provider.displayName} servers are temporarily experiencing high demand. All available models were tried — please try again shortly."
+            AppLanguage.AR -> "خادم ${provider.displayName} مزدحم مؤقتاً. تمت تجربة جميع النماذج المتاحة، يرجى المحاولة بعد قليل."
+            AppLanguage.DE -> "${provider.displayName}-Server vorübergehend überlastet. Alle verfügbaren Modelle wurden getestet – bitte später erneut versuchen."
         }
 
         is com.example.data.GenerationErrorState.FormatRejected -> when (language) {
-            AppLanguage.EN -> "Request format rejected by Gemini. Check details or choose another model."
-            AppLanguage.AR -> "تم رفض صيغة الطلب من Gemini. تحقق من التفاصيل أو اختر نموذجاً آخر."
+            AppLanguage.EN -> "Request format rejected by ${provider.displayName}. Check details or choose another model."
+            AppLanguage.AR -> "تم رفض صيغة الطلب من ${provider.displayName}. تحقق من التفاصيل أو اختر نموذجاً آخر."
             AppLanguage.DE -> "Anfrageformat abgelehnt. Details prüfen oder ein anderes Modell wählen."
         }
 
@@ -845,6 +847,264 @@ class SettingsStrings(
             AppLanguage.AR -> "فشل التوليد. يرجى المحاولة مرة أخرى."
             AppLanguage.DE -> "Generierung fehlgeschlagen. Bitte erneut versuchen."
         }
+    }
+
+    val syncNowButton: String get() = when (language) {
+        AppLanguage.EN -> "Sync"
+        AppLanguage.AR -> "مزامنة"
+        AppLanguage.DE -> "Sync"
+    }
+    val syncNowDesc: String get() = when (language) {
+        AppLanguage.EN -> "Full synchronization"
+        AppLanguage.AR -> "مزامنة شاملة"
+        AppLanguage.DE -> "Vollständige Synchronisierung"
+    }
+    val syncingStatusLabel: String get() = when (language) {
+        AppLanguage.EN -> "Syncing..."
+        AppLanguage.AR -> "جارٍ المزامنة..."
+        AppLanguage.DE -> "Synchronisiere..."
+    }
+    val syncSummarySuccessTitle: String get() = when (language) {
+        AppLanguage.EN -> "Synchronization Complete"
+        AppLanguage.AR -> "اكتملت المزامنة بنجاح"
+        AppLanguage.DE -> "Synchronisierung abgeschlossen"
+    }
+    val syncSummaryFailureTitle: String get() = when (language) {
+        AppLanguage.EN -> "Synchronization Incomplete"
+        AppLanguage.AR -> "المزامنة غير مكتملة"
+        AppLanguage.DE -> "Synchronisierung unvollständig"
+    }
+    fun syncSummarySuccessSubtitle(locationCount: Int): String = when (language) {
+        AppLanguage.EN -> "All $locationCount storage locations verified and synchronized."
+        AppLanguage.AR -> "تم التحقق من جميع مواقع التخزين ($locationCount) ومزامنتها بالكامل."
+        AppLanguage.DE -> "Alle $locationCount Speicherorte wurden verifiziert und synchronisiert."
+    }
+    fun syncSummaryFailureSubtitle(failedCount: Int, totalCount: Int): String = when (language) {
+        AppLanguage.EN -> "$failedCount of $totalCount locations failed or could not be reached."
+        AppLanguage.AR -> "فشل أو تعذر الوصول إلى $failedCount من أصل $totalCount موقع تخزين."
+        AppLanguage.DE -> "$failedCount von $totalCount Speicherorten fehlgeschlagen oder nicht erreichbar."
+    }
+    fun syncTargetLabel(type: com.example.data.notebook.SyncTargetType): String = when (type) {
+        com.example.data.notebook.SyncTargetType.MAIN_DATABASE -> when (language) {
+            AppLanguage.EN -> "Main History"
+            AppLanguage.AR -> "السجل الرئيسي"
+            AppLanguage.DE -> "Hauptverlauf"
+        }
+        com.example.data.notebook.SyncTargetType.INTERNAL_NOTEBOOKS -> when (language) {
+            AppLanguage.EN -> "Internal Notebooks"
+            AppLanguage.AR -> "الدفاتر الداخلية"
+            AppLanguage.DE -> "Interne Notizbücher"
+        }
+        com.example.data.notebook.SyncTargetType.SYSTEM_BACKUPS -> when (language) {
+            AppLanguage.EN -> "Internal System Backups"
+            AppLanguage.AR -> "النسخ الاحتياطي الداخلي للنظام"
+            AppLanguage.DE -> "Interne System-Backups"
+        }
+        com.example.data.notebook.SyncTargetType.EXTERNAL_HISTORY -> when (language) {
+            AppLanguage.EN -> "History Storage File"
+            AppLanguage.AR -> "ملف تخزين السجل"
+            AppLanguage.DE -> "Verlaufsspeicher"
+        }
+        com.example.data.notebook.SyncTargetType.EXTERNAL_PRIMARY_FOLDER -> when (language) {
+            AppLanguage.EN -> "External Primary Folder"
+            AppLanguage.AR -> "المجلد الأساسي الخارجي"
+            AppLanguage.DE -> "Externer Primär-Ordner"
+        }
+        com.example.data.notebook.SyncTargetType.EXTERNAL_BACKUP_FOLDER -> when (language) {
+            AppLanguage.EN -> "External Backup Folder"
+            AppLanguage.AR -> "مجلد النسخ الاحتياطي الخارجي"
+            AppLanguage.DE -> "Externer Backup-Ordner"
+        }
+    }
+    fun syncTargetItemsCount(items: Int, notebooks: Int): String = when (language) {
+        AppLanguage.EN -> if (notebooks > 1) "$items items • $notebooks notebooks" else "$items items synced"
+        AppLanguage.AR -> if (notebooks > 1) "$items عنصر • $notebooks دفاتر" else "$items عنصر متزامن"
+        AppLanguage.DE -> if (notebooks > 1) "$items Einträge • $notebooks Notizbücher" else "$items Einträge synchronisiert"
+    }
+    val syncStatusVerified: String get() = when (language) {
+        AppLanguage.EN -> "Verified"
+        AppLanguage.AR -> "تم التحقق"
+        AppLanguage.DE -> "Verifiziert"
+    }
+    val syncStatusFailed: String get() = when (language) {
+        AppLanguage.EN -> "Failed"
+        AppLanguage.AR -> "فشل"
+        AppLanguage.DE -> "Fehlgeschlagen"
+    }
+    val firstSearchNotebookNameEmptyError: String get() = when (language) {
+        AppLanguage.EN -> "Please enter a name for the notebook."
+        AppLanguage.AR -> "يرجى إدخال اسم لدفتر الملاحظات."
+        AppLanguage.DE -> "Bitte geben Sie einen Namen für das Notizbuch ein."
+    }
+    val firstSearchNotebookSaveFailed: String get() = when (language) {
+        AppLanguage.EN -> "Failed to create notebook."
+        AppLanguage.AR -> "تعذر إنشاء دفتر الملاحظات."
+        AppLanguage.DE -> "Notizbuch konnte nicht erstellt werden."
+    }
+    fun duplicateNotebookRenameError(existingName: String): String = when (language) {
+        AppLanguage.EN -> "A notebook named '$existingName' already exists."
+        AppLanguage.AR -> "يوجد دفتر ملاحظات باسم '$existingName' بالفعل."
+        AppLanguage.DE -> "Ein Notizbuch mit dem Namen '$existingName' existiert bereits."
+    }
+    fun deleteNotebookVerificationFailed(reason: String): String = when (language) {
+        AppLanguage.EN -> "Deletion failed: $reason"
+        AppLanguage.AR -> "فشل الحذف: $reason"
+        AppLanguage.DE -> "Löschen fehlgeschlagen: $reason"
+    }
+    val deletePermissionWrongFolderError: String get() = when (language) {
+        AppLanguage.EN -> "Selected folder does not match the configured primary storage folder."
+        AppLanguage.AR -> "المجلد المحدد لا يتطابق مع مجلد التخزين الأساسي المخصص."
+        AppLanguage.DE -> "Der ausgewählte Ordner stimmt nicht mit dem konfigurierten Primärordner überein."
+    }
+    val dekloEmptyPlaceholderSubtitle: String get() = when (language) {
+        AppLanguage.EN -> "Empty placeholder • First search creates a notebook"
+        AppLanguage.AR -> "عنصر نائب فارغ • أول بحث ينشئ دفتراً"
+        AppLanguage.DE -> "Leerer Platzhalter • Erste Suche legt ein Notizbuch an"
+    }
+    val loadingNotebooksLabel: String get() = when (language) {
+        AppLanguage.EN -> "Loading..."
+        AppLanguage.AR -> "جارٍ التحميل..."
+        AppLanguage.DE -> "Lädt..."
+    }
+    val primaryStorageUnavailableTitle: String get() = when (language) {
+        AppLanguage.EN -> "Primary storage unavailable"
+        AppLanguage.AR -> "التخزين الأساسي غير متاح"
+        AppLanguage.DE -> "Primärspeicher nicht verfügbar"
+    }
+    val primaryStorageUnavailableMessage: String get() = when (language) {
+        AppLanguage.EN -> "Configured primary storage could not be read. Re-select the folder under Storage & Backups or check permissions."
+        AppLanguage.AR -> "تعذر قراءة موقع التخزين الأساسي المحدد. أعد تحديد المجلد أو تحقق من الصلاحيات."
+        AppLanguage.DE -> "Der konfigurierte Primärspeicher konnte nicht gelesen werden. Ordner erneut auswählen oder Berechtigung prüfen."
+    }
+    val primaryNotebooksEmptyMessage: String get() = when (language) {
+        AppLanguage.EN -> "No saved notebooks yet"
+        AppLanguage.AR -> "لا توجد دفاتر محفوظة بعد"
+        AppLanguage.DE -> "Noch keine Notizbücher gespeichert"
+    }
+    val retryLoadButton: String get() = when (language) {
+        AppLanguage.EN -> "Retry"
+        AppLanguage.AR -> "إعادة المحاولة"
+        AppLanguage.DE -> "Erneut laden"
+    }
+    val volumeControlDesc: String get() = when (language) {
+        AppLanguage.EN -> "Volume"
+        AppLanguage.AR -> "مستوى الصوت"
+        AppLanguage.DE -> "Lautstärke"
+    }
+    val volumeMuteDesc: String get() = when (language) {
+        AppLanguage.EN -> "Mute or unmute volume"
+        AppLanguage.AR -> "كتم أو تشغيل الصوت"
+        AppLanguage.DE -> "Ton aus oder an"
+    }
+    val exitDialogDesc: String get() = when (language) {
+        AppLanguage.EN -> "Exit"
+        AppLanguage.AR -> "إغلاق"
+        AppLanguage.DE -> "Schließen"
+    }
+    val syncDiscoverDesc: String get() = when (language) {
+        AppLanguage.EN -> "Scan storage locations"
+        AppLanguage.AR -> "فحص مواقع التخزين"
+        AppLanguage.DE -> "Speicherorte scannen"
+    }
+    val syncDiscoveryDialogTitle: String get() = when (language) {
+        AppLanguage.EN -> "Discovered Notebooks"
+        AppLanguage.AR -> "الدفاتر المكتشفة"
+        AppLanguage.DE -> "Gefundene Notizbücher"
+    }
+    val syncDiscoveryDialogSubtitle: String get() = when (language) {
+        AppLanguage.EN -> "Select newly discovered files to show in their matching tab:"
+        AppLanguage.AR -> "اختر الملفات المكتشفة حديثاً لإظهارها في التبويب المطابق:"
+        AppLanguage.DE -> "Wählen Sie neu gefundene Dateien für den jeweiligen Tab:"
+    }
+    val syncGroupPrimaryTitle: String get() = when (language) {
+        AppLanguage.EN -> "Primary Notebooks"
+        AppLanguage.AR -> "الدفاتر الأساسية"
+        AppLanguage.DE -> "Primär-Notizbücher"
+    }
+    val syncGroupExternalBackupsTitle: String get() = when (language) {
+        AppLanguage.EN -> "External Backups"
+        AppLanguage.AR -> "النسخ الاحتياطية الخارجية"
+        AppLanguage.DE -> "Externe Backups"
+    }
+    val syncGroupSystemBackupTitle: String get() = when (language) {
+        AppLanguage.EN -> "System-Backup"
+        AppLanguage.AR -> "النسخ الاحتياطي للنظام"
+        AppLanguage.DE -> "System-Backup"
+    }
+    val syncNothingNewMessage: String get() = when (language) {
+        AppLanguage.EN -> "No new notebooks found."
+        AppLanguage.AR -> "لم يتم العثور على دفاتر جديدة."
+        AppLanguage.DE -> "Keine neuen Notizbücher gefunden."
+    }
+    fun syncUnavailableFoldersNote(folders: String): String = when (language) {
+        AppLanguage.EN -> "Unavailable folders: $folders"
+        AppLanguage.AR -> "مجلدات غير متاحة: $folders"
+        AppLanguage.DE -> "Nicht erreichbar: $folders"
+    }
+    fun syncDiscoveryConfirmedCount(count: Int): String = when (language) {
+        AppLanguage.EN -> "Updated $count discovered notebook(s)."
+        AppLanguage.AR -> "تم تحديث $count من الدفاتر المكتشفة."
+        AppLanguage.DE -> "$count gefundene(s) Notizbuch/Notizbücher übernommen."
+    }
+    fun selectionCountLabel(count: Int): String = when (language) {
+        AppLanguage.EN -> "$count selected"
+        AppLanguage.AR -> "تم تحديد $count"
+        AppLanguage.DE -> "$count ausgewählt"
+    }
+    val selectAllButton: String get() = when (language) {
+        AppLanguage.EN -> "Select all"
+        AppLanguage.AR -> "تحديد الكل"
+        AppLanguage.DE -> "Alle auswählen"
+    }
+    val deleteSelectedButton: String get() = when (language) {
+        AppLanguage.EN -> "Delete selected"
+        AppLanguage.AR -> "حذف المحدد"
+        AppLanguage.DE -> "Ausgewählte löschen"
+    }
+    val deleteAllSelectionButton: String get() = when (language) {
+        AppLanguage.EN -> "Delete all"
+        AppLanguage.AR -> "حذف الكل"
+        AppLanguage.DE -> "Alle löschen"
+    }
+    val bulkDeletePrimaryConfirmTitle: String get() = when (language) {
+        AppLanguage.EN -> "Delete selected notebooks?"
+        AppLanguage.AR -> "حذف الدفاتر المحددة؟"
+        AppLanguage.DE -> "Notizbücher löschen?"
+    }
+    fun bulkDeletePrimaryConfirmMessage(count: Int): String = when (language) {
+        AppLanguage.EN -> "$count primary notebook(s) will be physically removed from this device. Backup copies remain untouched."
+        AppLanguage.AR -> "سيتم حذف $count دفتر أساسي فعلياً من هذا الجهاز. ستبقى النسخ الاحتياطية دون مساس."
+        AppLanguage.DE -> "$count Primär-Notizbuch/Notizbücher werden dauerhaft von diesem Gerät gelöscht. Backup-Kopien bleiben unberührt."
+    }
+    val bulkDeleteExternalConfirmTitle: String get() = when (language) {
+        AppLanguage.EN -> "Delete external backups?"
+        AppLanguage.AR -> "حذف النسخ الخارجية؟"
+        AppLanguage.DE -> "Externe Backups löschen?"
+    }
+    fun bulkDeleteExternalConfirmMessage(count: Int): String = when (language) {
+        AppLanguage.EN -> "$count selected backup file(s) will be physically deleted from disk."
+        AppLanguage.AR -> "سيتم حذف $count ملف نسخ احتياطي محدد فعلياً من وحدة التخزين."
+        AppLanguage.DE -> "$count ausgewählte Backup-Datei(en) werden dauerhaft gelöscht."
+    }
+    val externalFolderUnavailableBadge: String get() = when (language) {
+        AppLanguage.EN -> "Folder unavailable"
+        AppLanguage.AR -> "المجلد غير متاح"
+        AppLanguage.DE -> "Ordner nicht erreichbar"
+    }
+    fun deleteExternalBackupFailed(names: String): String = when (language) {
+        AppLanguage.EN -> "Could not delete file(s): $names"
+        AppLanguage.AR -> "تعذر حذف الملف(ات): $names"
+        AppLanguage.DE -> "Konnte nicht gelöscht werden: $names"
+    }
+    val sharedPrimaryLabel: String get() = when (language) {
+        AppLanguage.EN -> "Primary Storage (Documents)"
+        AppLanguage.AR -> "التخزين الأساسي (المستندات)"
+        AppLanguage.DE -> "Primärspeicher (Dokumente)"
+    }
+    val shieldProtectedBadge: String get() = when (language) {
+        AppLanguage.EN -> "Shield Backup"
+        AppLanguage.AR -> "نسخة الدرع"
+        AppLanguage.DE -> "Schutz-Backup"
     }
 }
 
@@ -869,7 +1129,7 @@ object AppStrings {
         freeBadge = "Free",
 
         languageSectionTitle = "App-Sprache",
-        languageSectionSubtitle = "Sprache für die gesamte Anwendung und alle Einstellungen",
+        languageSectionSubtitle = "App-Sprache",
         langGermanName = "Deutsch",
         langEnglishName = "English",
         langArabicName = "العربية",
@@ -883,11 +1143,11 @@ object AppStrings {
         voiceSearchLanguageEnglish = "Englisch",
 
         settingsTitle = "KI-Einstellungen",
-        aiSettingsSubtitle = "KI-Modelle, Sprache & API-Schlüssel",
+        aiSettingsSubtitle = "Modelle und Schlüssel",
         settingsBackDesc = "Zurück zum Hauptbildschirm",
         notebookLabelPrefix = "Notizbuch:",
         manageAllNotebooks = "Alle verwalten",
-        themeModeTitle = "Design-Modus (hell / dunkel):",
+        themeModeTitle = "Darstellung",
         themeModeAuto = "System",
         themeModeLight = "Hell",
         themeModeDark = "Dunkel",
@@ -911,22 +1171,22 @@ object AppStrings {
         filterFlashOnly = "Nur Flash",
         filterAllModels = "Alle Modelle",
         noModelsFound = "Keine Modelle",
-        colorSchemeTitle = "Farbschema (Material 3)",
-        themeMainColors = "Material 3 Farboptionen (6 Themen)",
-        themeBoldColors = "Kräftige & Expressive Farben (10 Neue Töne)",
+        colorSchemeTitle = "Farbschema",
+        themeMainColors = "Material-3-Farben",
+        themeBoldColors = "Kräftige Farben",
         themeWarmEarth = "Rotbraun & Terracotta",
         themeSlateSand = "Schiefer & Sand",
         themeMossSage = "Moos & Salbei",
-        themeOceanPetrol = "Tiefsee & Petrol",
+        themeOceanPetrol = "Tiefsee und Petrol",
         themePlumLavender = "Pflaume & Lavendel",
         historyStorageTitle = "Speicherort für Verlauf",
         currentFolderLabel = "Aktueller Ordner:",
         noFolderSelected = "Kein Ordner ausgewählt",
         changeFolderButton = "Ordner ändern",
         defaultStorageNotice = "Standard-Speicher: Lokaler App-Ordner (geschützt)",
-        exportHistoryButton = "Verlauf exportieren (PDF / Excel)",
+        exportHistoryButton = "Verlauf exportieren",
         importHistoryButton = "Verlauf importieren",
-        replaceHistoryCheckbox = "Bestehenden Verlauf beim Import ersetzen",
+        replaceHistoryCheckbox = "Verlauf ersetzen",
         clearHistoryButton = "Verlauf leeren",
         clearHistoryDialogTitle = "Verlauf leeren?",
         clearHistoryDialogMessage = { count -> "Möchten Sie wirklich alle $count Einträge im Verlauf löschen?" },
@@ -935,7 +1195,7 @@ object AppStrings {
         testingKeyStatus = "Wird getestet...",
         testKeySuccess = "Schlüssel gültig!",
         testKeyFailure = "Test fehlgeschlagen",
-        remainingUsageLabel = "Verbleibende Nutzung",
+        remainingUsageLabel = "Verbleibende Anfragen",
         remainingDailyRequests = { remaining, total -> "$remaining / $total" },
 
         myNotebooksTitle = "Meine Notizbücher",
@@ -948,17 +1208,17 @@ object AppStrings {
         notebookNameFieldLabel = "Name des Notizbuchs",
         notebookColorLabel = "Farbe:",
         createButton = "Bestätigen",
-        notebookManagerTitle = "Notizbücher verwalten",
+        notebookManagerTitle = "Notizbücher",
         loadFromJsonButton = "JSON Import",
-        loadFromJsonSubtitle = "Vollständiges Notizbuch mit Einstellungen",
+        loadFromJsonSubtitle = "Notizbuch mit Einstellungen",
         exportOptionsSectionTitle = "Export-Optionen",
-        exportSecurityNote = "Ohne API-Schlüssel",
-        exportAllCombinedTitle = "Alle exportieren (eine Datei)",
-        exportAllCombinedSubtitle = "Verlauf + Einstellungen aller Notizbücher",
-        exportAllSeparateTitle = "Alle exportieren (einzelne Dateien)",
-        exportAllSeparateSubtitle = "Je Notizbuch: Verlauf + Einstellungen",
-        exportSelectedTitle = "Ausgewählte exportieren",
-        exportSelectedSubtitle = "Notizbücher wählen: Verlauf + Einstellungen",
+        exportSecurityNote = "",
+        exportAllCombinedTitle = "Eine Datei",
+        exportAllCombinedSubtitle = "Alle Bücher zusammen",
+        exportAllSeparateTitle = "Einzeldateien",
+        exportAllSeparateSubtitle = "Pro Notizbuch",
+        exportSelectedTitle = "Auswahl",
+        exportSelectedSubtitle = "Bücher auswählen",
         activateNotebookAction = "Aktivieren",
         renameNotebookAction = "Umbenennen",
         exportNotebookJsonAction = "Als JSON exportieren",
@@ -971,21 +1231,21 @@ object AppStrings {
         selectNotebooksDialogTitle = "Ausgewählte Notizbücher",
         selectNotebooksCount = { selected, total -> "$selected von $total ausgewählt" },
         exportFormatLabel = "Export-Format:",
-        formatCombinedTitle = "Als eine Datei (kombiniert)",
+        formatCombinedTitle = "Eine Datei",
         formatCombinedSubtitle = "Ausgewählte Notizbücher.json",
         formatSeparateTitle = "Als separate Dateien",
-        formatSeparateSubtitle = "In ausgewählten Zielordner speichern",
+        formatSeparateSubtitle = "Zielordner auswählen",
         exportCountButton = { count -> "Exportieren ($count)" },
         importSingleTitle = "Notizbuch importieren",
         importSinglePrompt = { words -> "$words Wörter gefunden." },
         importSingleNewNameLabel = "Name",
         importSingleCreateNewButton = "Neues Notizbuch",
         importSingleMergeButton = "Zusammenführen",
-        importMultiTitle = "Mehrere Notizbücher gefunden",
+        importMultiTitle = "Mehrere Notizbücher",
         importMultiPrompt = { count, words, preview -> "Die Datei enthält $count Notizbücher mit insgesamt $words Wörtern:\n• $preview" },
-        importMultiCombinedNameLabel = "Name bei Zusammenfassung als ein Notizbuch",
+        importMultiCombinedNameLabel = "Name nach Zusammenfassung",
         importMultiSeparateButton = { count -> "Alle importieren ($count separate Notizbücher)" },
-        importMultiCombinedButton = "Als ein Notizbuch importieren",
+        importMultiCombinedButton = "Als Notizbuch importieren",
         postImportKeyTitle = "API-Schlüssel einrichten",
         postImportKeyPrompt = { name -> "Notizbuch '$name' wurde mit Einstellungen importiert. Möchten Sie den API-Schlüssel für KI-Funktionen jetzt eingeben?" },
         postImportKeySkip = "Überspringen",
@@ -998,7 +1258,7 @@ object AppStrings {
         colorPickerTabWheel = "Farbrad",
         colorPickerStandardColors = "Standardfarben:",
         colorPickerCustomColors = "Eigene Farben:",
-        colorPickerNoCustomColors = "Noch keine eigenen Farben",
+        colorPickerNoCustomColors = "Keine eigenen Farben",
         colorPickerAddCustomColor = "Eigene Farbe hinzufügen:",
         colorPickerAddButton = "Hinzufügen",
         colorPickerSaturation = "Sättigung",
@@ -1013,7 +1273,7 @@ object AppStrings {
         primaryStorageBadge = "Primär",
         backupStorageBadge = "Backup",
         setAsPrimaryAction = "Als Primär festlegen",
-        setPrimaryConfirmTitle = "Primären Speicherort ändern?",
+        setPrimaryConfirmTitle = "Speicherort ändern?",
         setPrimaryConfirmMessage = { name -> "Möchten Sie '$name' als primären Speicherort festlegen? Dieser Ort wird die Hauptquelle für die Historie des Notizbuchs." },
         setPrimaryConfirmButton = "Bestätigen",
         backupFoldersTitle = "Backup-Ordner",
@@ -1029,7 +1289,7 @@ object AppStrings {
         generalNotebookDefault = "Allgemein",
 
         colorSheetTitle = "Farbschema auswählen",
-        colorSheetSubtitle = "100 Farbgruppen in 10 Kategorien",
+        colorSheetSubtitle = "100 Farbgruppen",
         colorModeLabel = "Modus:",
         chooseColorGroupsLabel = "Farbgruppen wählen:",
         livePreviewLabel = "Live-Vorschau:",
@@ -1043,26 +1303,26 @@ object AppStrings {
         exportDialogTitle = "Exportieren",
         exportScopeLabel = "Verlauf:",
         exportFormatSectionLabel = "Format:",
-        paperSizeOrientationLabel = "Papiergröße & Ausrichtung:",
+        paperSizeOrientationLabel = "Größe und Ausrichtung",
         portraitOrientation = "Hochformat",
         landscapeOrientation = "Querformat",
-        typographyBodyTitle = "Schriftart & -größe (Text)",
-        typographyHeaderTitle = "Schriftart & -größe (Überschriften)",
+        typographyBodyTitle = "Textschrift und Größe",
+        typographyHeaderTitle = "Überschriften und Schrift",
         fileNameLabel = "Dateiname:",
         fontSizeDialogTitle = "Schriftgröße wählen",
         standardSizesLabel = "Standardgrößen:",
         customSizeLabel = "Eigene Größe:",
         fileSavedToast = "Datei erfolgreich gespeichert!",
-        naturePickerTitle = "Nature-Inspired Gradient Sphere System",
+        naturePickerTitle = "Farbkugel",
         naturePickerSubtitle = "Organisch • Ruhig • Harmonisch",
         colorPreviewLabel = "Farbvorschau",
         colorModesLabel = "Farbmodi",
         harmonySuggestionsTitle = "Harmonie-Vorschläge",
         savedColorsTitle = "Gespeicherte Farben",
-        savedColorsSubtitle = "Tippen Sie auf eine Farbe, um sie auszuwählen, oder löschen Sie nicht mehr benötigte Farben.",
-        noSavedColorsText = "Keine gespeicherten Farben vorhanden.",
+        savedColorsSubtitle = "Wählen oder löschen",
+        noSavedColorsText = "Keine gespeicherten Farben",
         addNewColorLabel = "Neue Farbe hinzufügen:",
-        enterHexCodeLabel = "HEX-Farbcode eingeben:",
+        enterHexCodeLabel = "HEX-Farbcode eingeben",
         hexInputHelperText = "Geben Sie einen 6-stelligen Hex-Code ein (z. B. FF5733). Die Farbwerte und das Farbrad aktualisieren sich sofort.",
         deleteColorPrompt = { hex -> "Möchten Sie die Farbe $hex wirklich aus den gespeicherten Farben entfernen?" },
 
@@ -1099,14 +1359,14 @@ object AppStrings {
         historyEmptyNoMatchesTitle = "Keine Treffer",
         historyEmptyTitle = "Kein Suchverlauf",
         historyEmptyNoMatchesSubtitle = { q -> "Kein Eintrag im Verlauf entspricht \"$q\"." },
-        historyEmptySubtitle = "Gesuchte Nomen und Verben erscheinen hier zur schnellen Wiederverwendung.",
+        historyEmptySubtitle = "Noch keine Einträge",
         resetSearchButton = "Suche zurücksetzen",
         clearHistoryConfirmTitle = "Suchverlauf leeren",
         clearHistoryConfirmText = "Möchten Sie wirklich alle Einträge aus dem Verlauf entfernen?",
         deleteHistoryItemConfirmTitle = "Eintrag löschen?",
         deleteHistoryItemConfirmText = "Möchten Sie diesen Eintrag aus dem Verlauf entfernen?",
-        apiKeyBannerTitle = "Gemini API-Schlüssel erforderlich",
-        apiKeyBannerSubtitle = "Konfigurieren Sie Ihren API-Schlüssel in den Einstellungen, um deutsche Wörter zu analysieren.",
+        apiKeyBannerTitle = "%s-Schlüssel erforderlich",
+        apiKeyBannerSubtitle = "API-Schlüssel einrichten",
         apiKeyBannerButton = "Einstellungen",
         manualTranslationEditPlaceholder = "Übersetzung bearbeiten...",
         manualTranslationNewPlaceholder = "Eigene Übersetzung...",
@@ -1134,7 +1394,7 @@ object AppStrings {
         freeBadge = "Free",
 
         languageSectionTitle = "App Language",
-        languageSectionSubtitle = "Language for the entire application and all settings",
+        languageSectionSubtitle = "App language",
         langGermanName = "Deutsch",
         langEnglishName = "English",
         langArabicName = "العربية",
@@ -1148,11 +1408,11 @@ object AppStrings {
         voiceSearchLanguageEnglish = "English",
 
         settingsTitle = "AI Settings",
-        aiSettingsSubtitle = "AI models, language & API keys",
+        aiSettingsSubtitle = "Models and keys",
         settingsBackDesc = "Back to main screen",
         notebookLabelPrefix = "Notebook:",
         manageAllNotebooks = "Manage all",
-        themeModeTitle = "Theme Mode (light / dark):",
+        themeModeTitle = "Theme mode",
         themeModeAuto = "System",
         themeModeLight = "Light",
         themeModeDark = "Dark",
@@ -1176,22 +1436,22 @@ object AppStrings {
         filterFlashOnly = "Flash only",
         filterAllModels = "All models",
         noModelsFound = "No models",
-        colorSchemeTitle = "Color Theme (Material 3)",
-        themeMainColors = "Material 3 Themes (6 Options)",
-        themeBoldColors = "Bold & Expressive Colors (10 Vibrant Themes)",
+        colorSchemeTitle = "Color theme",
+        themeMainColors = "Material 3 themes",
+        themeBoldColors = "Bold colors",
         themeWarmEarth = "Red-Brown & Terracotta",
         themeSlateSand = "Slate & Sand",
         themeMossSage = "Moss & Sage",
-        themeOceanPetrol = "Deep Sea & Petrol",
+        themeOceanPetrol = "Deep Sea Petrol",
         themePlumLavender = "Plum & Lavender",
         historyStorageTitle = "History Storage Location",
         currentFolderLabel = "Current Folder:",
         noFolderSelected = "No folder selected",
         changeFolderButton = "Change folder",
         defaultStorageNotice = "Default storage: Internal app storage (protected)",
-        exportHistoryButton = "Export history (PDF / Excel)",
+        exportHistoryButton = "Export history",
         importHistoryButton = "Import history",
-        replaceHistoryCheckbox = "Replace existing history on import",
+        replaceHistoryCheckbox = "Replace existing history",
         clearHistoryButton = "Clear history",
         clearHistoryDialogTitle = "Clear history?",
         clearHistoryDialogMessage = { count -> "Do you really want to delete all $count entries in history?" },
@@ -1200,7 +1460,7 @@ object AppStrings {
         testingKeyStatus = "Testing key...",
         testKeySuccess = "Key valid!",
         testKeyFailure = "Test failed",
-        remainingUsageLabel = "Remaining Usage",
+        remainingUsageLabel = "Requests left",
         remainingDailyRequests = { remaining, total -> "$remaining / $total" },
 
         myNotebooksTitle = "My Notebooks",
@@ -1213,17 +1473,17 @@ object AppStrings {
         notebookNameFieldLabel = "Notebook name",
         notebookColorLabel = "Color:",
         createButton = "Confirm",
-        notebookManagerTitle = "Manage Notebooks",
+        notebookManagerTitle = "Notebooks",
         loadFromJsonButton = "JSON Import",
-        loadFromJsonSubtitle = "Import full notebook with settings",
+        loadFromJsonSubtitle = "Notebook with settings",
         exportOptionsSectionTitle = "Export Options",
-        exportSecurityNote = "Without API keys",
-        exportAllCombinedTitle = "Export all (single file)",
-        exportAllCombinedSubtitle = "History + Settings for all notebooks",
-        exportAllSeparateTitle = "Export all (separate files)",
-        exportAllSeparateSubtitle = "One file per notebook: History + Settings",
-        exportSelectedTitle = "Export selected",
-        exportSelectedSubtitle = "Select notebooks: History + Settings",
+        exportSecurityNote = "",
+        exportAllCombinedTitle = "Single file",
+        exportAllCombinedSubtitle = "All notebooks together",
+        exportAllSeparateTitle = "Separate files",
+        exportAllSeparateSubtitle = "Per notebook",
+        exportSelectedTitle = "Selection",
+        exportSelectedSubtitle = "Choose notebooks",
         activateNotebookAction = "Activate",
         renameNotebookAction = "Rename",
         exportNotebookJsonAction = "Export as JSON",
@@ -1236,22 +1496,22 @@ object AppStrings {
         selectNotebooksDialogTitle = "Selected Notebooks",
         selectNotebooksCount = { selected, total -> "$selected of $total selected" },
         exportFormatLabel = "Export Format:",
-        formatCombinedTitle = "As a single file (combined)",
+        formatCombinedTitle = "Single file",
         formatCombinedSubtitle = "Selected Notebooks.json",
         formatSeparateTitle = "As separate files",
-        formatSeparateSubtitle = "Save into selected destination folder",
+        formatSeparateSubtitle = "Choose destination folder",
         exportCountButton = { count -> "Export ($count)" },
         importSingleTitle = "Import Notebook",
         importSinglePrompt = { words -> if (words == 1) "1 word found." else "$words words found." },
         importSingleNewNameLabel = "Name",
         importSingleCreateNewButton = "New Notebook",
         importSingleMergeButton = "Merge",
-        importMultiTitle = "Multiple Notebooks Found",
+        importMultiTitle = "Multiple Notebooks",
         importMultiPrompt = { count, words, preview -> "The file contains $count notebooks with a total of $words words:\n• $preview" },
-        importMultiCombinedNameLabel = "Name when combined into one notebook",
+        importMultiCombinedNameLabel = "Combined notebook name",
         importMultiSeparateButton = { count -> "Import all ($count separate notebooks)" },
-        importMultiCombinedButton = "Import as one notebook",
-        postImportKeyTitle = "Set up API Key",
+        importMultiCombinedButton = "Import as one",
+        postImportKeyTitle = "Set API key",
         postImportKeyPrompt = { name -> "Notebook '$name' was imported with settings. Would you like to enter the API key for AI features now?" },
         postImportKeySkip = "Skip",
         postImportKeySave = "Save Key",
@@ -1263,7 +1523,7 @@ object AppStrings {
         colorPickerTabWheel = "Color Wheel",
         colorPickerStandardColors = "Standard Colors:",
         colorPickerCustomColors = "Custom Colors:",
-        colorPickerNoCustomColors = "No custom colors yet",
+        colorPickerNoCustomColors = "No custom colors",
         colorPickerAddCustomColor = "Add Custom Color:",
         colorPickerAddButton = "Add",
         colorPickerSaturation = "Saturation",
@@ -1278,7 +1538,7 @@ object AppStrings {
         primaryStorageBadge = "Primary",
         backupStorageBadge = "Backup",
         setAsPrimaryAction = "Set as Primary",
-        setPrimaryConfirmTitle = "Change Primary Storage?",
+        setPrimaryConfirmTitle = "Change storage?",
         setPrimaryConfirmMessage = { name -> "Do you want to designate '$name' as the primary storage location? It will serve as the source of truth for history." },
         setPrimaryConfirmButton = "Confirm",
         backupFoldersTitle = "Backup Folders",
@@ -1294,7 +1554,7 @@ object AppStrings {
         generalNotebookDefault = "General",
 
         colorSheetTitle = "Select Color Theme",
-        colorSheetSubtitle = "100 color groups in 10 categories",
+        colorSheetSubtitle = "100 color groups",
         colorModeLabel = "Mode:",
         chooseColorGroupsLabel = "Choose color groups:",
         livePreviewLabel = "Live Preview:",
@@ -1308,26 +1568,26 @@ object AppStrings {
         exportDialogTitle = "Export",
         exportScopeLabel = "History:",
         exportFormatSectionLabel = "Format:",
-        paperSizeOrientationLabel = "Paper Size & Orientation:",
+        paperSizeOrientationLabel = "Size and orientation",
         portraitOrientation = "Portrait",
         landscapeOrientation = "Landscape",
-        typographyBodyTitle = "Font & Size (Body Text)",
-        typographyHeaderTitle = "Font & Size (Headers)",
+        typographyBodyTitle = "Body typography",
+        typographyHeaderTitle = "Heading typography",
         fileNameLabel = "File name:",
         fontSizeDialogTitle = "Select Font Size",
         standardSizesLabel = "Standard sizes:",
         customSizeLabel = "Custom size:",
         fileSavedToast = "File saved successfully!",
-        naturePickerTitle = "Nature-Inspired Gradient Sphere System",
+        naturePickerTitle = "Color sphere",
         naturePickerSubtitle = "Organic • Calm • Beautiful",
         colorPreviewLabel = "Color Preview",
         colorModesLabel = "Color Modes",
         harmonySuggestionsTitle = "Harmony Suggestions",
         savedColorsTitle = "Saved Colors",
-        savedColorsSubtitle = "Tap a color to select it, or delete colors you no longer need.",
-        noSavedColorsText = "No saved colors yet.",
+        savedColorsSubtitle = "Select or delete",
+        noSavedColorsText = "No saved colors",
         addNewColorLabel = "Add new color:",
-        enterHexCodeLabel = "Enter HEX color code:",
+        enterHexCodeLabel = "Enter HEX code",
         hexInputHelperText = "Enter a 6-digit hex code (e.g., FF5733). Color values and the wheel update immediately.",
         deleteColorPrompt = { hex -> "Do you really want to remove $hex from your saved colors?" },
 
@@ -1364,14 +1624,14 @@ object AppStrings {
         historyEmptyNoMatchesTitle = "No matches",
         historyEmptyTitle = "No search history",
         historyEmptyNoMatchesSubtitle = { q -> "No entry in history matches \"$q\"." },
-        historyEmptySubtitle = "Searched nouns and verbs appear here for quick reuse.",
+        historyEmptySubtitle = "No entries yet",
         resetSearchButton = "Reset search",
         clearHistoryConfirmTitle = "Clear Search History",
         clearHistoryConfirmText = "Do you really want to remove all entries from the history?",
         deleteHistoryItemConfirmTitle = "Delete entry?",
         deleteHistoryItemConfirmText = "Do you want to remove this entry from the history?",
-        apiKeyBannerTitle = "Gemini API Key Required",
-        apiKeyBannerSubtitle = "Configure your API key in Settings to analyze German noun declensions.",
+        apiKeyBannerTitle = "%s key required",
+        apiKeyBannerSubtitle = "Set API key",
         apiKeyBannerButton = "Settings",
         manualTranslationEditPlaceholder = "Edit translation...",
         manualTranslationNewPlaceholder = "Custom translation...",
@@ -1399,7 +1659,7 @@ object AppStrings {
         freeBadge = "مجاني",
 
         languageSectionTitle = "لغة التطبيق",
-        languageSectionSubtitle = "اختر لغة التطبيق والإعدادات وإدارة الدفاتر",
+        languageSectionSubtitle = "لغة التطبيق",
         langGermanName = "Deutsch",
         langEnglishName = "English",
         langArabicName = "العربية",
@@ -1465,7 +1725,7 @@ object AppStrings {
         testingKeyStatus = "جارٍ الاختبار...",
         testKeySuccess = "المفتاح صالح!",
         testKeyFailure = "فشل الاختبار",
-        remainingUsageLabel = "الاستخدام المتبقي",
+        remainingUsageLabel = "الطلبات المتبقية",
         remainingDailyRequests = { remaining, total -> "$remaining / $total" },
 
         myNotebooksTitle = "دفاتر الملاحظات الخاصة بي",
@@ -1478,17 +1738,17 @@ object AppStrings {
         notebookNameFieldLabel = "اسم دفتر الملاحظات",
         notebookColorLabel = "اللون:",
         createButton = "تأكيد",
-        notebookManagerTitle = "إدارة دفاتر الملاحظات",
+        notebookManagerTitle = "الدفاتر",
         loadFromJsonButton = "استيراد JSON",
-        loadFromJsonSubtitle = "استيراد دفتر كامل مع الإعدادات",
+        loadFromJsonSubtitle = "دفتر مع إعداداته",
         exportOptionsSectionTitle = "خيارات التصدير",
-        exportSecurityNote = "بدون مفاتيح API",
-        exportAllCombinedTitle = "تصدير الكل (ملف واحد)",
-        exportAllCombinedSubtitle = "السجل + الإعدادات لجميع الدفاتر",
-        exportAllSeparateTitle = "تصدير الكل (ملفات منفصلة)",
-        exportAllSeparateSubtitle = "ملف لكل دفتر: السجل + الإعدادات",
-        exportSelectedTitle = "تصدير المحدد",
-        exportSelectedSubtitle = "اختيار دفاتر: السجل + الإعدادات",
+        exportSecurityNote = "",
+        exportAllCombinedTitle = "ملف واحد",
+        exportAllCombinedSubtitle = "كل الدفاتر معًا",
+        exportAllSeparateTitle = "ملفات منفصلة",
+        exportAllSeparateSubtitle = "ملف لكل دفتر",
+        exportSelectedTitle = "دفاتر محددة",
+        exportSelectedSubtitle = "اختر الدفاتر",
         activateNotebookAction = "تفعيل",
         renameNotebookAction = "إعادة تسمية",
         exportNotebookJsonAction = "تصدير بصيغة JSON",
@@ -1518,7 +1778,7 @@ object AppStrings {
         importSingleNewNameLabel = "الاسم",
         importSingleCreateNewButton = "دفتر جديد",
         importSingleMergeButton = "دمج",
-        importMultiTitle = "تم العثور على عدة دفاتر ملاحظات",
+        importMultiTitle = "دفاتر متعددة",
         importMultiPrompt = { count, words, preview -> "يحتوي الملف على $count دفاتر بإجمالي $words كلمة:\n• $preview" },
         importMultiCombinedNameLabel = "الاسم عند الدمج في دفتر واحد",
         importMultiSeparateButton = { count -> "استيراد الكل ($count دفاتر منفصلة)" },
@@ -1590,13 +1850,13 @@ object AppStrings {
         standardSizesLabel = "الأحجام القياسية:",
         customSizeLabel = "حجم مخصص:",
         fileSavedToast = "تم حفظ الملف بنجاح!",
-        naturePickerTitle = "نظام كرة التدرج اللوني الطبيعي",
+        naturePickerTitle = "كرة الألوان",
         naturePickerSubtitle = "عضوي • هادئ • جميل",
         colorPreviewLabel = "معاينة اللون",
         colorModesLabel = "أوضاع الألوان",
         harmonySuggestionsTitle = "اقتراحات التناغم اللوني",
         savedColorsTitle = "الألوان المحفوظة",
-        savedColorsSubtitle = "اضغط على لون لاختياره، أو احذف الألوان غير المطلوبة.",
+        savedColorsSubtitle = "اختيار أو حذف",
         noSavedColorsText = "لا توجد ألوان محفوظة بعد.",
         addNewColorLabel = "إضافة لون جديد:",
         enterHexCodeLabel = "أدخل رمز اللون السداسي HEX:",
@@ -1636,14 +1896,14 @@ object AppStrings {
         historyEmptyNoMatchesTitle = "لا توجد نتائج",
         historyEmptyTitle = "لا يوجد سجل بحث",
         historyEmptyNoMatchesSubtitle = { q -> "لا يوجد إدخال في السجل يطابق \"$q\"." },
-        historyEmptySubtitle = "تظهر الأسماء والأفعال التي بحثت عنها هنا لإعادة استخدامها بسرعة.",
+        historyEmptySubtitle = "لا توجد مدخلات",
         resetSearchButton = "إعادة ضبط البحث",
         clearHistoryConfirmTitle = "مسح سجل البحث",
         clearHistoryConfirmText = "هل تريد حقاً إزالة جميع الإدخالات من السجل؟",
         deleteHistoryItemConfirmTitle = "حذف الإدخال؟",
         deleteHistoryItemConfirmText = "هل تريد إزالة هذا الإدخال من السجل؟",
-        apiKeyBannerTitle = "مفتاح Gemini API مطلوب",
-        apiKeyBannerSubtitle = "قم بإعداد مفتاح API في الإعدادات لتحليل الكلمات الألمانية.",
+        apiKeyBannerTitle = "مفتاح %s مطلوب",
+        apiKeyBannerSubtitle = "أدخل مفتاح API",
         apiKeyBannerButton = "الإعدادات",
         manualTranslationEditPlaceholder = "تعديل الترجمة...",
         manualTranslationNewPlaceholder = "ترجمة خاصة...",

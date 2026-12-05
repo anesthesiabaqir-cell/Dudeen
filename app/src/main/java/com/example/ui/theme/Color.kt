@@ -75,17 +75,17 @@ val GeoOnTier3Container: Color
 val GeoTier4SurfaceLow: Color
     @Composable
     @ReadOnlyComposable
-    get() = LocalAppThemePackage.current.tier4SurfaceLow(LocalIsDarkTheme.current)
+    get() = MaterialTheme.colorScheme.surfaceContainerLow
 
 val GeoTier4SurfaceContainer: Color
     @Composable
     @ReadOnlyComposable
-    get() = LocalAppThemePackage.current.tier4SurfaceContainer(LocalIsDarkTheme.current)
+    get() = MaterialTheme.colorScheme.surfaceContainer
 
 val GeoTier4SurfaceHigh: Color
     @Composable
     @ReadOnlyComposable
-    get() = LocalAppThemePackage.current.tier4SurfaceHigh(LocalIsDarkTheme.current)
+    get() = MaterialTheme.colorScheme.surfaceContainerHigh
 
 val GeoTier4Border: Color
     @Composable
@@ -289,7 +289,7 @@ val GeoMainBackground: Color
 val GeoCardBackground: Color
     @Composable
     @ReadOnlyComposable
-    get() = LocalAppThemePackage.current.tier4SurfaceContainer(LocalIsDarkTheme.current)
+    get() = MaterialTheme.colorScheme.surfaceContainer
 
 val GeoMainTitle: Color
     @Composable
@@ -329,7 +329,7 @@ val GeoDividerColor: Color
 val GeoSearchFieldIdleBg: Color
     @Composable
     @ReadOnlyComposable
-    get() = LocalAppThemePackage.current.tier4SurfaceHigh(LocalIsDarkTheme.current)
+    get() = MaterialTheme.colorScheme.surfaceContainerHigh
 
 val GeoSearchFieldFocusBorder: Color
     @Composable
@@ -357,4 +357,4 @@ fun getGrammarTableRowBg(rowIndex: Int, isDark: Boolean): Color {
 val GeoModalWindowBg: Color
     @Composable
     @ReadOnlyComposable
-    get() = LocalAppThemePackage.current.tier4SurfaceLow(LocalIsDarkTheme.current)
+    get() = MaterialTheme.colorScheme.surfaceContainerLow

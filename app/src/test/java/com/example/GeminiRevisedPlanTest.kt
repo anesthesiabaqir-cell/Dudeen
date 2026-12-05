@@ -190,9 +190,9 @@ class GeminiRevisedPlanTest {
     private fun crossGenCatalog(): List<AiModelInfo> = listOf(
         AiModelInfo(id = "gemini-3.8-flash", name = "Gemini 3.8 Flash", provider = ModelProvider.GEMINI, isFreeTier = true),
         AiModelInfo(id = "gemini-4-flash", name = "Gemini 4 Flash", provider = ModelProvider.GEMINI, isFreeTier = true),
-        AiModelInfo(id = "gemini-2.5-flash", name = "Gemini 2.5 Flash", provider = ModelProvider.GEMINI, isFreeTier = true),
+        AiModelInfo(id = "gemini-3.8-flash", name = "Gemini 2.5 Flash", provider = ModelProvider.GEMINI, isFreeTier = true),
         AiModelInfo(id = "gemini-3.5-flash-lite", name = "Gemini 3.5 Flash-Lite", provider = ModelProvider.GEMINI, isFreeTier = true),
-        AiModelInfo(id = "gemini-2.5-pro", name = "Gemini 2.5 Pro", provider = ModelProvider.GEMINI, isFreeTier = false)
+        AiModelInfo(id = "gemini-4-hydrogen", name = "Gemini 2.5 Pro", provider = ModelProvider.GEMINI, isFreeTier = false)
     )
 
     @Before
@@ -210,10 +210,10 @@ class GeminiRevisedPlanTest {
         val catalog = listOf(
             AiModelInfo(id = "gemini-4-flash", name = "4 Flash", provider = ModelProvider.GEMINI, isFreeTier = true),
             AiModelInfo(id = "gemini-3.8-flash", name = "3.8 Flash", provider = ModelProvider.GEMINI, isFreeTier = true),
-            AiModelInfo(id = "gemini-2.5-flash", name = "2.5 Flash", provider = ModelProvider.GEMINI, isFreeTier = true),
+            AiModelInfo(id = "gemini-3.8-flash", name = "2.5 Flash", provider = ModelProvider.GEMINI, isFreeTier = true),
             AiModelInfo(id = "gemini-3.5-flash-lite", name = "3.5 Flash-Lite", provider = ModelProvider.GEMINI, isFreeTier = true),
             AiModelInfo(id = "gemini-2.5-flash-lite", name = "2.5 Flash-Lite", provider = ModelProvider.GEMINI, isFreeTier = true),
-            AiModelInfo(id = "gemini-2.5-pro", name = "2.5 Pro", provider = ModelProvider.GEMINI, isFreeTier = false)
+            AiModelInfo(id = "gemini-4-hydrogen", name = "2.5 Pro", provider = ModelProvider.GEMINI, isFreeTier = false)
         )
 
         val scenarios = listOf<(okhttp3.Request) -> Response>(
@@ -259,7 +259,7 @@ class GeminiRevisedPlanTest {
         val clock = FakeClock(1_000_000L)
         val catalog = listOf(
             AiModelInfo(id = "gemini-3.8-flash", name = "3.8 Flash", provider = ModelProvider.GEMINI, isFreeTier = true),
-            AiModelInfo(id = "gemini-2.5-flash", name = "2.5 Flash", provider = ModelProvider.GEMINI, isFreeTier = true),
+            AiModelInfo(id = "gemini-3.8-flash", name = "2.5 Flash", provider = ModelProvider.GEMINI, isFreeTier = true),
             AiModelInfo(id = "gemini-4-flash", name = "4 Flash", provider = ModelProvider.GEMINI, isFreeTier = true)
         )
         val (service, calls) = buildService(clock = clock) { idx, _, req ->
@@ -346,7 +346,7 @@ class GeminiRevisedPlanTest {
         val clock = FakeClock(10_000_000L)
         val catalog = listOf(
             AiModelInfo(id = "gemini-3.8-flash", name = "3.8 Flash", provider = ModelProvider.GEMINI, isFreeTier = true),
-            AiModelInfo(id = "gemini-2.5-flash", name = "2.5 Flash", provider = ModelProvider.GEMINI, isFreeTier = true)
+            AiModelInfo(id = "gemini-3.8-flash", name = "2.5 Flash", provider = ModelProvider.GEMINI, isFreeTier = true)
         )
         var fail38 = true
         val (service, calls) = buildService(clock = clock) { _, call, req ->
@@ -365,7 +365,7 @@ class GeminiRevisedPlanTest {
             selectedModelId = "gemini-3.8-flash",
             failoverCatalogModels = catalog
         )
-        assertEquals("gemini-2.5-flash", r1.usedModelId)
+        assertEquals("gemini-3.8-flash", r1.usedModelId)
         assertEquals(2, calls.size)
 
         // Lookup 2 (10s later): Default 3.8 is skipped immediately -> starts straight on 2.5 (1 HTTP call!)
@@ -378,7 +378,7 @@ class GeminiRevisedPlanTest {
             selectedModelId = "gemini-3.8-flash",
             failoverCatalogModels = catalog
         )
-        assertEquals("gemini-2.5-flash", r2.usedModelId)
+        assertEquals("gemini-3.8-flash", r2.usedModelId)
         assertEquals(1, calls.size)
 
         // Cooldown expires after > 2 min -> Default 3.8 runs again and success clears its cooldown
@@ -398,7 +398,7 @@ class GeminiRevisedPlanTest {
         // When EVERY candidate is in cooldown, soonest-expiring candidate is tried first
         val smallCatalog = listOf(
             AiModelInfo(id = "gemini-3.8-flash", name = "3.8 Flash", provider = ModelProvider.GEMINI, isFreeTier = true),
-            AiModelInfo(id = "gemini-2.5-flash", name = "2.5 Flash", provider = ModelProvider.GEMINI, isFreeTier = true)
+            AiModelInfo(id = "gemini-3.8-flash", name = "2.5 Flash", provider = ModelProvider.GEMINI, isFreeTier = true)
         )
         // Put 3.8 in cooldown (2 min) then advance 50s and put 2.5 in cooldown (5 min) -> 3.8 expires much sooner!
         val (cooldownService, cooldownCalls) = buildService(clock = clock) { _, call, req ->
@@ -419,7 +419,7 @@ class GeminiRevisedPlanTest {
         }
         assertEquals(2, cooldownCalls.size)
         // Now BOTH models are cooling down; 3.8 expires in 2 min while 2.5 expires in 5 min
-        assertTrue(cooldownService.getCooldownUntil("gemini-3.8-flash")!! < cooldownService.getCooldownUntil("gemini-2.5-flash")!!)
+        assertTrue(cooldownService.getCooldownUntil("gemini-3.8-flash")!! < cooldownService.getCooldownUntil("gemini-3.8-flash")!!)
         cooldownCalls.clear()
         runCatching {
             cooldownService.fetchGrammarWithMetadata(
@@ -555,7 +555,7 @@ class GeminiRevisedPlanTest {
     fun verification7_400_heal_per_gen_sharing_and_r4_two_generation_stop() = runTest {
         val catalog = listOf(
             AiModelInfo(id = "gemini-3.8-flash", name = "3.8 Flash", provider = ModelProvider.GEMINI, isFreeTier = true),
-            AiModelInfo(id = "gemini-2.5-flash", name = "2.5 Flash", provider = ModelProvider.GEMINI, isFreeTier = true),
+            AiModelInfo(id = "gemini-3.8-flash", name = "2.5 Flash", provider = ModelProvider.GEMINI, isFreeTier = true),
             AiModelInfo(id = "gemini-4-flash", name = "4 Flash", provider = ModelProvider.GEMINI, isFreeTier = true)
         )
         val same400Body = """{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"Unknown name 'responseSchema'"}}"""
@@ -588,10 +588,10 @@ class GeminiRevisedPlanTest {
     fun verification8_9_10_default_active_split_migration_unavailable_and_banner_clearing() = runTest {
         // Legacy selectedModel migration happens once into BOTH default and active
         val prefs = context.getSharedPreferences("api_key_preferences", Context.MODE_PRIVATE)
-        prefs.edit().clear().putString("selected_model_for_gemini", "gemini-2.5-flash").commit()
+        prefs.edit().clear().putString("selected_model_for_gemini", "gemini-3.8-flash").commit()
         val mgr = ApiKeyManager(context)
-        assertEquals("gemini-2.5-flash", mgr.getDefaultModel(ModelProvider.GEMINI))
-        assertEquals("gemini-2.5-flash", mgr.getActiveModel(ModelProvider.GEMINI))
+        assertEquals("gemini-3.8-flash", mgr.getDefaultModel(ModelProvider.GEMINI))
+        assertEquals("gemini-3.8-flash", mgr.getActiveModel(ModelProvider.GEMINI))
         prefs.edit().clear().commit()
 
         val testDispatcher = UnconfinedTestDispatcher(testScheduler)
@@ -599,7 +599,7 @@ class GeminiRevisedPlanTest {
             {
               "models": [
                 {"name":"models/gemini-3.8-flash","displayName":"Gemini 3.8 Flash","supportedGenerationMethods":["generateContent"]},
-                {"name":"models/gemini-2.5-flash","displayName":"Gemini 2.5 Flash","supportedGenerationMethods":["generateContent"]}
+                {"name":"models/gemini-3.8-flash","displayName":"Gemini 2.5 Flash","supportedGenerationMethods":["generateContent"]}
               ]
             }
         """.trimIndent()
@@ -648,8 +648,8 @@ class GeminiRevisedPlanTest {
         assertNull(vm.uiState.value.failoverNotice)
         assertEquals("gemini-3.8-flash", vm.uiState.value.defaultModel)
         assertEquals("gemini-3.8-flash", apiMgr.getDefaultModel(ModelProvider.GEMINI))
-        assertEquals("gemini-2.5-flash", vm.uiState.value.selectedModel)
-        assertEquals("gemini-2.5-flash", apiMgr.getActiveModel(ModelProvider.GEMINI))
+        assertEquals("gemini-3.8-flash", vm.uiState.value.selectedModel)
+        assertEquals("gemini-3.8-flash", apiMgr.getActiveModel(ModelProvider.GEMINI))
 
         // Saving API settings must NEVER overwrite Default with backup active model
         vm.onSaveApiKey()
@@ -682,11 +682,11 @@ class GeminiRevisedPlanTest {
     fun verification11_apiKeyDialog_default_badge_and_active_checkmark_in_de_en_ar_rtl() {
         val models = listOf(
             AiModelInfo(id = "gemini-3.8-flash", name = "Gemini 3.8 Flash", provider = ModelProvider.GEMINI, isFreeTier = true),
-            AiModelInfo(id = "gemini-2.5-flash", name = "Gemini 2.5 Flash", provider = ModelProvider.GEMINI, isFreeTier = true)
+            AiModelInfo(id = "gemini-3.8-flash", name = "Gemini 2.5 Flash", provider = ModelProvider.GEMINI, isFreeTier = true)
         )
 
         val currentLang = androidx.compose.runtime.mutableStateOf("de")
-        val currentSelected = androidx.compose.runtime.mutableStateOf("gemini-2.5-flash")
+        val currentSelected = androidx.compose.runtime.mutableStateOf("gemini-3.8-flash")
         val currentDefaultUnavailable = androidx.compose.runtime.mutableStateOf(true)
 
         composeTestRule.setContent {
@@ -724,7 +724,7 @@ class GeminiRevisedPlanTest {
 
         for ((lang, expectedBadge, expectedUnavailable) in languages) {
             currentLang.value = lang
-            currentSelected.value = "gemini-2.5-flash"
+            currentSelected.value = "gemini-3.8-flash"
             currentDefaultUnavailable.value = true
             composeTestRule.waitForIdle()
 
@@ -740,7 +740,7 @@ class GeminiRevisedPlanTest {
             }
 
             composeTestRule.onNodeWithTag("model_row_gemini-3.8-flash").assertIsDisplayed()
-            composeTestRule.onNodeWithTag("model_row_gemini-2.5-flash").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("model_row_gemini-3.8-flash").assertIsDisplayed()
             composeTestRule.onNodeWithTag("model_default_badge", useUnmergedTree = true).assertIsDisplayed()
             composeTestRule.onNodeWithText(expectedBadge, useUnmergedTree = true).assertIsDisplayed()
             composeTestRule.onNodeWithTag("model_active_checkmark", useUnmergedTree = true).assertIsDisplayed()

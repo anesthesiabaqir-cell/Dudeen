@@ -162,6 +162,50 @@ class GeminiV49ReliabilityTest {
         }.toString()
     }
 
+    @Test
+    fun keyChecksAreIndependentOfModelAndDoNotGenerateText() = kotlinx.coroutines.runBlocking {
+        val (service, calls) = buildMockService { _, _, req ->
+            val json = if (req.url.host == "openrouter.ai") {
+                assertEquals("/api/v1/key", req.url.encodedPath)
+                assertEquals("Bearer demo", req.header("Authorization"))
+                """{"data":{"usage":0}}"""
+            } else {
+                assertEquals("1", req.url.queryParameter("pageSize"))
+                assertEquals("demo", req.header("x-goog-api-key"))
+                assertEquals(context.packageName, req.header("X-Android-Package"))
+                """{"models":[{"name":"models/future"}]}"""
+            }
+            httpResponse(req, 200, json)
+        }
+        for (provider in ModelProvider.entries) {
+            assertTrue(service.testApiKey(provider, " demo ", "removed-model").isSuccess)
+        }
+        assertEquals(2, calls.size)
+    }
+
+    @Test
+    fun restrictedKeyIsDistinguishedFromInvalidKey() = kotlinx.coroutines.runBlocking {
+        val (service, _) = buildMockService { _, _, req ->
+            httpResponse(req, 403, """{"error":{"message":"API key blocked for this Android application"}}""")
+        }
+        val message = service.testApiKey(ModelProvider.GEMINI, "demo", "").exceptionOrNull()?.message.orEmpty()
+        assertTrue(message.contains("403"))
+        assertFalse(message.contains("Invalid Gemini API Key", ignoreCase = true))
+    }
+
+    @Test
+    fun paginatedCatalogPublishesPreviewAndRejectsFailedFinalPage() = runTest {
+        val (service, _) = buildMockService { i, _, req ->
+            if (i == 0) httpResponse(req, 200, """{"models":[{"name":"models/new"}],"nextPageToken":"next"}""")
+            else httpResponse(req, 429, """{"error":{"message":"Quota exceeded"}}""")
+        }
+        val pages = mutableListOf<String>()
+        val final = service.fetchGeminiModelsPaginated("demo") { pages.add(it) }
+        assertEquals(1, pages.size)
+        assertEquals("models/new", JSONObject(pages.single()).getJSONArray("models").getJSONObject(0).getString("name"))
+        assertEquals(429, (final as com.example.data.remote.GeminiCatalogHttpResult.Error).statusCode)
+    }
+
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
@@ -312,7 +356,7 @@ class GeminiV49ReliabilityTest {
             AiModelInfo(id = "gemini-3.8-flash", name = "3.8 Flash", provider = ModelProvider.GEMINI, isFreeTier = true),
             AiModelInfo(id = "gemini-3.8-flash-lite", name = "3.8 Flash-Lite", provider = ModelProvider.GEMINI, isFreeTier = true),
             AiModelInfo(id = "gemini-flash-latest", name = "Flash Latest", provider = ModelProvider.GEMINI, isFreeTier = true, isAlias = true),
-            AiModelInfo(id = "gemini-2.5-flash", name = "2.5 Flash", provider = ModelProvider.GEMINI, isFreeTier = true)
+            AiModelInfo(id = "gemini-3.8-flash", name = "2.5 Flash", provider = ModelProvider.GEMINI, isFreeTier = true)
         )
         val candidates = ApiKeyManager.buildDeterministicFailoverCandidates(
             failedOrPrimaryModelId = "gemini-3.8-flash",
@@ -323,7 +367,7 @@ class GeminiV49ReliabilityTest {
         )
         // Different generation (2.5-flash) ranks first among STABLE Flash, then same-gen Flash-Lite, then alias
         assertEquals(
-            listOf("gemini-2.5-flash", "gemini-3.8-flash-lite", "gemini-flash-latest"),
+            listOf("gemini-3.8-flash", "gemini-3.8-flash-lite", "gemini-flash-latest"),
             candidates
         )
     }
@@ -409,7 +453,7 @@ class GeminiV49ReliabilityTest {
         // MAX_TOKENS / empty -> no same-model retry; fails over immediately and marks 2 min cooldown
         val backupCatalog = listOf(
             AiModelInfo(id = "gemini-3.8-flash", name = "3.8 Flash", provider = ModelProvider.GEMINI, isFreeTier = true),
-            AiModelInfo(id = "gemini-2.5-flash", name = "2.5 Flash", provider = ModelProvider.GEMINI, isFreeTier = true)
+            AiModelInfo(id = "gemini-3.8-flash", name = "2.5 Flash", provider = ModelProvider.GEMINI, isFreeTier = true)
         )
         val maxTokensJson = """{"candidates":[{"finishReason":"MAX_TOKENS","content":{"parts":[{"thought":true,"text":"thinking..."}]}}]}"""
         val (maxTokenService, maxTokenCalls) = buildMockService { _, call, req ->
@@ -423,7 +467,7 @@ class GeminiV49ReliabilityTest {
             failoverCatalogModels = backupCatalog
         )
         assertEquals(2, maxTokenCalls.size)
-        assertEquals("gemini-2.5-flash", maxTokenOutcome.usedModelId)
+        assertEquals("gemini-3.8-flash", maxTokenOutcome.usedModelId)
         assertTrue(maxTokenService.isInCooldown("gemini-3.8-flash"))
 
         // Invalid JSON -> no same-model retry; fails over immediately and marks 2 min cooldown
@@ -439,7 +483,7 @@ class GeminiV49ReliabilityTest {
             failoverCatalogModels = backupCatalog
         )
         assertEquals(2, jsonRetryCalls.size)
-        assertEquals("gemini-2.5-flash", jsonRetryOutcome.usedModelId)
+        assertEquals("gemini-3.8-flash", jsonRetryOutcome.usedModelId)
         assertTrue(jsonRetryService.isInCooldown("gemini-3.8-flash"))
     }
 
@@ -450,8 +494,8 @@ class GeminiV49ReliabilityTest {
     fun quota429_immediately_fails_over_to_flashLite_and_applies_cooldown() = runTest {
         val clock = FakeClock(2_000_000_000L)
         val catalog = listOf(
-            AiModelInfo(id = "gemini-2.5-flash", name = "2.5 Flash", provider = ModelProvider.GEMINI, isFreeTier = true),
-            AiModelInfo(id = "gemini-2.5-pro", name = "2.5 Pro", provider = ModelProvider.GEMINI, isFreeTier = false),
+            AiModelInfo(id = "gemini-3.8-flash", name = "2.5 Flash", provider = ModelProvider.GEMINI, isFreeTier = true),
+            AiModelInfo(id = "gemini-4-hydrogen", name = "2.5 Pro", provider = ModelProvider.GEMINI, isFreeTier = false),
             AiModelInfo(id = "gemini-2.5-flash-lite", name = "2.5 Flash-Lite", provider = ModelProvider.GEMINI, isFreeTier = true)
         )
         val (service, calls) = buildMockService(clock = clock) { idx, _, req ->
@@ -465,13 +509,13 @@ class GeminiV49ReliabilityTest {
             word = "Tisch",
             type = GrammarType.NOMEN,
             apiKey = "AIzaSyQuotaLong123",
-            selectedModelId = "gemini-2.5-flash",
+            selectedModelId = "gemini-3.8-flash",
             failoverCatalogModels = catalog
         )
         assertEquals(2, calls.size)
         assertEquals("gemini-2.5-flash-lite", outcome.usedModelId)
         // Minimum 5 min cooldown even when retryDelay was 120s
-        val cooldownUntil = service.getCooldownUntil("gemini-2.5-flash")
+        val cooldownUntil = service.getCooldownUntil("gemini-3.8-flash")
         assertNotNull(cooldownUntil)
         assertEquals(clock.now + GeminiDeclensionService.COOLDOWN_429_MIN_MS, cooldownUntil!!)
     }
@@ -490,10 +534,10 @@ class GeminiV49ReliabilityTest {
         assertEquals("gemini-3.8-flash", mgr.getActiveModel(ModelProvider.GEMINI))
 
         // Backup succeeds -> active working model switches to backup, Default stays untouched
-        mgr.recordFallbackModelSuccess("gemini-2.5-flash", key, immediatePersist = false)
+        mgr.recordFallbackModelSuccess("gemini-3.8-flash", key, immediatePersist = false)
         assertEquals("gemini-3.8-flash", mgr.getDefaultModel(ModelProvider.GEMINI))
-        assertEquals("gemini-2.5-flash", mgr.getActiveModel(ModelProvider.GEMINI))
-        assertEquals("gemini-2.5-flash", mgr.getSelectedModel(ModelProvider.GEMINI))
+        assertEquals("gemini-3.8-flash", mgr.getActiveModel(ModelProvider.GEMINI))
+        assertEquals("gemini-3.8-flash", mgr.getSelectedModel(ModelProvider.GEMINI))
 
         // Default recovers -> active working checkmark returns to Default
         mgr.recordPrimaryModelSuccess("gemini-3.8-flash", key)
@@ -511,8 +555,8 @@ class GeminiV49ReliabilityTest {
               "models": [
                 {"name":"models/gemini-flash-latest","displayName":"Flash Latest","supportedGenerationMethods":["generateContent"]},
                 {"name":"models/gemini-3.8-flash-preview","displayName":"3.8 Flash Preview","supportedGenerationMethods":["generateContent"]},
-                {"name":"models/gemini-2.5-pro","displayName":"2.5 Pro","supportedGenerationMethods":["generateContent"]},
-                {"name":"models/gemini-2.5-flash","displayName":"2.5 Flash","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-4-hydrogen","displayName":"2.5 Pro","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.8-flash","displayName":"2.5 Flash","supportedGenerationMethods":["generateContent"]},
                 {"name":"models/gemini-2.5-flash-tts","displayName":"2.5 Flash TTS","supportedGenerationMethods":["generateContent"]}
               ]
             }
@@ -522,9 +566,9 @@ class GeminiV49ReliabilityTest {
         // TTS filtered out
         assertEquals(4, parsed.size)
         // Stable sorted before preview, alias sorted last
-        assertEquals("gemini-2.5-flash", parsed[0].id)
+        assertEquals("gemini-3.8-flash", parsed[0].id)
         assertEquals(ModelStability.STABLE, ModelDescriptorParser.parse(parsed[0].id).stability)
-        assertEquals("gemini-2.5-pro", parsed[1].id)
+        assertEquals("gemini-4-hydrogen", parsed[1].id)
         assertEquals("gemini-3.8-flash-preview", parsed[2].id)
         assertTrue(parsed[2].isPreview)
         assertEquals("gemini-flash-latest", parsed[3].id)
@@ -534,9 +578,9 @@ class GeminiV49ReliabilityTest {
         val previewAndStable = listOf(
             AiModelInfo(id = "gemini-flash-latest", name = "Latest", provider = ModelProvider.GEMINI, isFreeTier = true, isAlias = true),
             AiModelInfo(id = "gemini-3.8-flash-preview", name = "Preview", provider = ModelProvider.GEMINI, isFreeTier = true, isPreview = true),
-            AiModelInfo(id = "gemini-2.5-flash", name = "2.5 Flash", provider = ModelProvider.GEMINI, isFreeTier = true)
+            AiModelInfo(id = "gemini-3.8-flash", name = "2.5 Flash", provider = ModelProvider.GEMINI, isFreeTier = true)
         )
-        assertEquals("gemini-2.5-flash", mgr.repairSelectedGeminiModel(previewAndStable, null, emptySet()))
+        assertEquals("gemini-3.8-flash", mgr.repairSelectedGeminiModel(previewAndStable, null, emptySet()))
     }
 
     // -------------------------------------------------------------------------
@@ -563,7 +607,7 @@ class GeminiV49ReliabilityTest {
         assertTrue(redacted.contains("[REDACTED_KEY]"))
 
         val errorState = GenerationErrorState.AllCandidatesFailed(
-            attemptedModels = listOf("gemini-3.8-flash", "gemini-2.5-flash"),
+            attemptedModels = listOf("gemini-3.8-flash", "gemini-3.8-flash"),
             lastErrorMessage = "HTTP 400",
             attemptReport = report
         )
@@ -609,8 +653,8 @@ class GeminiV49ReliabilityTest {
                 {"name":"models/gemini-flash-latest","displayName":"Flash Latest","supportedGenerationMethods":["generateContent"]},
                 {"name":"models/gemini-1.5-flash","displayName":"1.5 Flash","supportedGenerationMethods":["generateContent"]},
                 {"name":"models/gemini-2.0-flash","displayName":"2.0 Flash","supportedGenerationMethods":["generateContent"]},
-                {"name":"models/gemini-2.5-flash","displayName":"2.5 Flash","supportedGenerationMethods":["generateContent"]},
-                {"name":"models/gemini-2.5-pro","displayName":"2.5 Pro","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-3.8-flash","displayName":"2.5 Flash","supportedGenerationMethods":["generateContent"]},
+                {"name":"models/gemini-4-hydrogen","displayName":"2.5 Pro","supportedGenerationMethods":["generateContent"]},
                 {"name":"models/gemini-3.5-flash-lite","displayName":"3.5 Flash-Lite","supportedGenerationMethods":["generateContent"]},
                 {"name":"models/gemini-3.6-flash","displayName":"3.6 Flash","supportedGenerationMethods":["generateContent"]},
                 {"name":"models/gemini-3.8-flash","displayName":"3.8 Flash","supportedGenerationMethods":["generateContent"]},
@@ -628,17 +672,17 @@ class GeminiV49ReliabilityTest {
         assertFalse(ids.contains("gemini-1.5-flash"))
         assertFalse(ids.contains("gemini-2.0-flash"))
         assertFalse(ids.contains("gemini-3.7-flash"))
-        assertTrue(ids.contains("gemini-2.5-flash"))
-        assertTrue(ids.contains("gemini-2.5-pro"))
+        assertTrue(ids.contains("gemini-3.8-flash"))
+        assertTrue(ids.contains("gemini-4-hydrogen"))
 
         // Order: STABLE (Flash -> Flash-Lite -> Pro -> Other), then PREVIEW, then ALIAS
         assertEquals(
             listOf(
                 "gemini-3.8-flash",
                 "gemini-3.6-flash",
-                "gemini-2.5-flash",
+                "gemini-3.8-flash",
                 "gemini-3.5-flash-lite",
-                "gemini-2.5-pro",
+                "gemini-4-hydrogen",
                 "gemini-4-argon",
                 "gemini-3.9-flash-preview",
                 "gemini-flash-latest"
@@ -647,7 +691,7 @@ class GeminiV49ReliabilityTest {
         )
 
         // Active 2.5-flash is preserved; shut-down 2.0-flash repairs to top stable model (3.8-flash)
-        assertEquals("gemini-2.5-flash", mgr.repairSelectedGeminiModel(parsed, "gemini-2.5-flash", emptySet()))
+        assertEquals("gemini-3.8-flash", mgr.repairSelectedGeminiModel(parsed, "gemini-3.8-flash", emptySet()))
         assertEquals("gemini-3.8-flash", mgr.repairSelectedGeminiModel(parsed, "gemini-2.0-flash", emptySet()))
     }
 

@@ -2682,6 +2682,7 @@ class ThemePreferences(context: Context) {
         private const val KEY_APP_LANGUAGE = "app_language"
         private const val KEY_TRANSLATION_LANGUAGE = "translation_language"
         private const val KEY_VOICE_SEARCH_LANGUAGE = "voice_search_language"
+        private const val KEY_TTS_SPEED = "tts_speed_rate"
 
         fun normalizeVoiceSearchLanguage(languageCode: String?): String {
             return if (languageCode?.trim()?.lowercase()?.startsWith("en") == true) {
@@ -2733,5 +2734,13 @@ class ThemePreferences(context: Context) {
         prefs.edit()
             .putString(KEY_VOICE_SEARCH_LANGUAGE, normalizeVoiceSearchLanguage(languageCode))
             .apply()
+    }
+
+    fun getTtsSpeed(): Float {
+        return prefs.getFloat(KEY_TTS_SPEED, 1.0f).coerceIn(0.25f, 2.0f)
+    }
+
+    fun saveTtsSpeed(speed: Float) {
+        prefs.edit().putFloat(KEY_TTS_SPEED, speed.coerceIn(0.25f, 2.0f)).apply()
     }
 }

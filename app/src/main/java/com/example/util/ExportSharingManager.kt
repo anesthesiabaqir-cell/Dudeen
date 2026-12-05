@@ -529,7 +529,8 @@ object ExportSharingManager {
         try {
             val safeName = if (fileName.endsWith(".json", ignoreCase = true)) fileName else "$fileName.json"
             val sanitized = sanitizeFileName(safeName.removeSuffix(".json")) + ".json"
-            val file = File(context.cacheDir, sanitized)
+            val exportFolder = File(context.cacheDir, "json-export-${java.util.UUID.randomUUID()}").apply { mkdirs() }
+            val file = File(exportFolder, sanitized)
             file.writeText(jsonContent, Charsets.UTF_8)
             shareFile(
                 context = context,
@@ -551,10 +552,9 @@ object ExportSharingManager {
         jsonContent: String
     ): Boolean {
         return try {
-            context.contentResolver.openOutputStream(uri)?.use { os ->
-                os.write(jsonContent.toByteArray(Charsets.UTF_8))
-            }
-            Toast.makeText(context, "JSON-Datei erfolgreich gespeichert!", Toast.LENGTH_SHORT).show()
+            context.contentResolver.openOutputStream(uri, "wt")?.use { output ->
+                output.write(jsonContent.toByteArray(Charsets.UTF_8))
+            } ?: return false
             true
         } catch (e: Exception) {
             Toast.makeText(context, "Fehler beim Speichern: ${e.localizedMessage}", Toast.LENGTH_LONG).show()

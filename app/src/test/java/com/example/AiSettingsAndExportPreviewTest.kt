@@ -38,6 +38,22 @@ class AiSettingsAndExportPreviewTest {
     val composeTestRule = createComposeRule()
 
     @Test
+    fun alternateTranslationAppearsOnceAndCanBeRemoved() {
+        var saved by mutableStateOf("outside")
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                com.example.ui.components.ManualTranslationInputRow(saved, { saved = it })
+            }
+        }
+        assertEquals(1, composeTestRule.onAllNodesWithText("outside").fetchSemanticsNodes().size)
+        composeTestRule.onNodeWithTag("delete_manual_translation_0").performClick()
+        composeTestRule.runOnIdle { assertEquals("", saved) }
+        composeTestRule.onNodeWithTag("manual_translation_input").performTextInput("exterior")
+        composeTestRule.onNodeWithTag("save_manual_translation_button").performClick()
+        assertEquals(1, composeTestRule.onAllNodesWithText("exterior").fetchSemanticsNodes().size)
+    }
+
+    @Test
     fun exportDialog_rendersBodyAndHeaderTypographyPreviewsInDarkAndLightMode() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val prefs = context.getSharedPreferences("custom_colors_preferences", Context.MODE_PRIVATE)
@@ -219,19 +235,23 @@ class AiSettingsAndExportPreviewTest {
 
         val providerDropdownWidth = composeTestRule.onNodeWithTag("provider_dropdown_button").fetchSemanticsNode().size.width
         val modelDropdownWidth = composeTestRule.onNodeWithTag("model_dropdown_button").fetchSemanticsNode().size.width
-        assertEquals("Model dropdown should span full width like provider dropdown", providerDropdownWidth, modelDropdownWidth)
-
-        // 2. Model dropdown triggers onModelDropdownOpened, exposes in-dropdown Refresh button, and filters Flash vs Pro
+        assertTrue(modelDropdownWidth < providerDropdownWidth)
+        val refresh = composeTestRule.onNodeWithTag("dropdown_refresh_models_button").performScrollTo()
+        assertEquals(composeTestRule.onNodeWithTag("model_dropdown_button").fetchSemanticsNode().size.height,
+            refresh.fetchSemanticsNode().size.height)
+        refresh.performClick()
+        composeTestRule.waitForIdle()
+        assertEquals(1, refreshGeminiCount)
         composeTestRule.onNodeWithTag("model_dropdown_button").performScrollTo().performClick()
         composeTestRule.waitForIdle()
         assertEquals(1, dropdownOpenedCount)
         composeTestRule.onNodeWithTag("model_search_input").assertIsDisplayed()
-        composeTestRule.onNodeWithTag("dropdown_refresh_models_button").assertIsDisplayed().performClick()
-        composeTestRule.waitForIdle()
-        assertEquals(1, refreshGeminiCount)
         composeTestRule.onNodeWithTag("model_filter_chip").assertIsDisplayed()
 
-        // Toggle filter off to expose Gemini 2.5 Pro and search for "Pro"
+        // All models are visible initially. Toggle the optional Flash filter on and off.
+        composeTestRule.onNodeWithTag("model_filter_chip").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithText("Gemini 2.5 Pro").assertDoesNotExist()
         composeTestRule.onNodeWithTag("model_filter_chip").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("model_search_input").performTextInput("Pro")

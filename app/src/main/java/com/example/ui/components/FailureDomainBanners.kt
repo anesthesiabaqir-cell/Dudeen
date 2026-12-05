@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.theme.ControlMetrics
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -70,7 +71,7 @@ fun FailoverNoticeBanner(
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 4.dp)
             .testTag("failover_notice_banner"),
-        shape = RoundedCornerShape(12.dp),
+        shape = ControlMetrics.shape,
         color = containerColor,
         border = BorderStroke(1.dp, borderColor)
     ) {
@@ -119,6 +120,7 @@ fun GenerationErrorBanner(
     onRetry: () -> Unit,
     onOpenSettings: () -> Unit,
     onDismiss: () -> Unit,
+    provider: com.example.data.ModelProvider = com.example.data.ModelProvider.GEMINI,
     modifier: Modifier = Modifier
 ) {
     val needsSettingsAction = errorState is GenerationErrorState.MissingKey ||
@@ -140,7 +142,7 @@ fun GenerationErrorBanner(
             .fillMaxWidth()
             .padding(horizontal = 16.dp, vertical = 6.dp)
             .testTag("generation_error_banner"),
-        shape = RoundedCornerShape(14.dp),
+        shape = ControlMetrics.panel,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.45f)),
         colors = CardDefaults.cardColors(
             containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
@@ -165,7 +167,7 @@ fun GenerationErrorBanner(
                     modifier = Modifier.size(20.dp)
                 )
                 Text(
-                    text = strings.generationErrorMessage(errorState),
+                    text = strings.generationErrorMessage(errorState, provider),
                     style = MaterialTheme.typography.bodySmall,
                     fontWeight = FontWeight.Medium,
                     color = MaterialTheme.colorScheme.onErrorContainer,
@@ -197,7 +199,7 @@ fun GenerationErrorBanner(
                     if (canRetry) {
                         OutlinedButton(
                             onClick = onRetry,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = ControlMetrics.shape,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
@@ -220,7 +222,7 @@ fun GenerationErrorBanner(
                     if (needsSettingsAction) {
                         OutlinedButton(
                             onClick = onOpenSettings,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = ControlMetrics.shape,
                             contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()
@@ -242,7 +244,7 @@ fun GenerationErrorBanner(
                     modifier = Modifier
                         .fillMaxWidth()
                         .minimumInteractiveComponentSize()
-                        .clip(RoundedCornerShape(8.dp))
+                        .clip(ControlMetrics.shape)
                         .clickable { detailsExpanded = !detailsExpanded }
                         .padding(horizontal = 4.dp, vertical = 6.dp)
                         .testTag("generation_error_details_toggle"),
@@ -267,7 +269,7 @@ fun GenerationErrorBanner(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
+                            .clip(ControlMetrics.shape)
                             .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.72f))
                             .padding(10.dp)
                             .testTag("generation_error_details_box"),
@@ -285,7 +287,7 @@ fun GenerationErrorBanner(
                                 clipboardManager.setText(AnnotatedString(redactedDiagnosticsText))
                                 Toast.makeText(context, strings.diagnosticsCopiedLabel, Toast.LENGTH_SHORT).show()
                             },
-                            shape = RoundedCornerShape(8.dp),
+                            shape = ControlMetrics.shape,
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                             modifier = Modifier
                                 .minimumInteractiveComponentSize()

@@ -13,6 +13,8 @@ import com.example.data.ModelProvider
 import com.example.data.SystemGeminiClock
 import com.example.data.model.WordDeclensionResult
 import com.example.util.NetworkUtils
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
@@ -83,12 +85,35 @@ class GeminiDeclensionService @JvmOverloads constructor(
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
     private val networkCheckOverride: (() -> Boolean)? = null
 ) {
+    private val keyCheckClient = client.newBuilder().callTimeout(12, TimeUnit.SECONDS).build()
+
+    @Suppress("DEPRECATION")
+    private val certificateFingerprint by lazy {
+        context?.let { app ->
+            val signature = app.packageManager.getPackageInfo(
+                app.packageName, android.content.pm.PackageManager.GET_SIGNATURES
+            ).signatures?.firstOrNull()
+            signature?.let {
+                java.security.MessageDigest.getInstance("SHA-1").digest(it.toByteArray())
+                    .joinToString("") { byte -> "%02X".format(byte) }
+            }
+        }
+    }
+
+    private fun Request.Builder.geminiCredentials(key: String) = apply {
+        header("x-goog-api-key", key)
+        if (context != null) {
+            header("X-Android-Package", context.packageName)
+            certificateFingerprint?.let { header("X-Android-Cert", it) }
+        }
+    }
+
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
     private val modelCooldowns = ConcurrentHashMap<String, Long>()
 
     companion object {
-        const val DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
-        const val DEFAULT_OPENROUTER_MODEL = "openrouter/auto"
+        const val DEFAULT_GEMINI_MODEL = "gemini-flash-latest"
+        const val DEFAULT_OPENROUTER_MODEL = "openrouter/free"
 
         // Budget & Deadlines (R1 & Confirmed Decision 2)
         const val MAX_MODELS_PER_LOOKUP = 6
@@ -123,12 +148,7 @@ class GeminiDeclensionService @JvmOverloads constructor(
                 ModelDescriptorParser.normalizeModelId(rawModelId)
             } else {
                 val trimmed = rawModelId.trim().removePrefix("models/")
-                when {
-                    trimmed.isBlank() -> DEFAULT_OPENROUTER_MODEL
-                    trimmed.equals("google/gemini-2.0-flash-exp:free", ignoreCase = true) -> DEFAULT_OPENROUTER_MODEL
-                    trimmed.equals("google/gemini-2.5-flash", ignoreCase = true) -> DEFAULT_OPENROUTER_MODEL
-                    else -> trimmed
-                }
+                trimmed.ifBlank { DEFAULT_OPENROUTER_MODEL }
             }
         }
     }
@@ -249,7 +269,7 @@ class GeminiDeclensionService @JvmOverloads constructor(
             )
         }
 
-        if (!checkNetworkAvailable()) {
+        if (networkCheckOverride?.invoke() == false) {
             throw GeminiExecutionException(
                 GenerationErrorState.Offline,
                 "Keine Internetverbindung. Die Textgenerierung erfordert eine aktive Internetverbindung."
@@ -397,7 +417,7 @@ class GeminiDeclensionService @JvmOverloads constructor(
             if (invalidatedModels.contains(norm)) continue
             basePoolById[norm] = item.copy(id = norm)
         }
-        if (normalizedRequested.isNotBlank() &&
+        if (failoverCatalogModels.isEmpty() && normalizedRequested.isNotBlank() &&
             !basePoolById.containsKey(normalizedRequested) &&
             !invalidatedModels.contains(normalizedRequested) &&
             !ModelDescriptorParser.isShutDownModel(normalizedRequested)
@@ -976,7 +996,7 @@ class GeminiDeclensionService @JvmOverloads constructor(
         val url = "$geminiBaseUrl/v1beta/models/$encodedModel:generateContent"
         val request = Request.Builder()
             .url(url)
-            .addHeader("x-goog-api-key", apiKey)
+            .geminiCredentials(apiKey)
             .post(requestJson.toString().toRequestBody(jsonMediaType))
             .build()
 
@@ -1083,6 +1103,9 @@ class GeminiDeclensionService @JvmOverloads constructor(
 
         val requestJson = JSONObject().apply {
             put("model", targetModel)
+            if (provider == ModelProvider.OPENROUTER) {
+                put("provider", JSONObject().put("max_price", JSONObject().put("prompt", 0).put("completion", 0).put("request", 0)))
+            }
             val messages = JSONArray().apply {
                 put(JSONObject().apply {
                     put("role", "system")
@@ -1135,120 +1158,52 @@ class GeminiDeclensionService @JvmOverloads constructor(
             return@withContext Result.failure(Exception("Bitte API-Schlüssel eingeben (Key required)"))
         }
 
-        if (context != null && !NetworkUtils.isNetworkAvailable(context)) {
-            return@withContext Result.failure(Exception("Keine Internetverbindung (Offline)"))
-        }
-
         try {
-            if (provider == ModelProvider.GEMINI) {
-                val url = "$geminiBaseUrl/v1beta/models"
-                val request = Request.Builder()
-                    .url(url)
-                    .addHeader("x-goog-api-key", trimmedKey)
-                    .get()
-                    .build()
-
-                client.newCall(request).execute().use { response ->
-                    val body = response.body?.string().orEmpty()
-                    if (response.isSuccessful && body.isNotBlank()) {
-                        Result.success("✓ Schlüssel gültig (Google Gemini)")
-                    } else {
-                        if (response.code in listOf(400, 401, 403) && (body.contains("API_KEY_INVALID", ignoreCase = true) || body.contains("API key not valid", ignoreCase = true))) {
-                            Result.failure(Exception("Invalid Gemini API Key. Please check your key at ai.google.dev."))
-                        } else {
-                            Result.failure(Exception(parseGeminiErrorMessage(response.code, body)))
+            val request = when (provider) {
+                ModelProvider.GEMINI -> Request.Builder().url("$geminiBaseUrl/v1beta/models?pageSize=1")
+                    .geminiCredentials(trimmedKey)
+                ModelProvider.OPENROUTER -> Request.Builder().url("https://openrouter.ai/api/v1/key")
+                    .header("Authorization", "Bearer $trimmedKey")
+            }.build()
+            kotlinx.coroutines.withTimeoutOrNull(12_000L) {
+                suspendCancellableCoroutine<Result<String>> { continuation ->
+                    val call = keyCheckClient.newCall(request)
+                    continuation.invokeOnCancellation { call.cancel() }
+                    call.enqueue(object : okhttp3.Callback {
+                        override fun onFailure(call: okhttp3.Call, e: IOException) {
+                            continuation.resume(Result.failure(e))
                         }
-                    }
-                }
-            } else {
-                // OpenRouter: First check the official /auth/key endpoint for key details and usage
-                val authKeyUrl = "https://openrouter.ai/api/v1/auth/key"
-                val authRequest = Request.Builder()
-                    .url(authKeyUrl)
-                    .addHeader("Authorization", "Bearer $trimmedKey")
-                    .addHeader("HTTP-Referer", "https://deklination.app")
-                    .addHeader("X-Title", "Deklo")
-                    .get()
-                    .build()
 
-                client.newCall(authRequest).execute().use { response ->
-                    val body = response.body?.string().orEmpty()
-                    if (response.isSuccessful) {
-                        val successMessage = try {
-                            val root = JSONObject(body)
-                            val data = root.optJSONObject("data")
-                            val usage = data?.optDouble("usage", -1.0) ?: -1.0
-                            val limit = if (data != null && !data.isNull("limit")) data.optDouble("limit", -1.0) else -1.0
-                            val isFreeTier = data?.optBoolean("is_free_tier", false) ?: false
-
-                            buildString {
-                                append("✓ Schlüssel gültig (OpenRouter)")
-                                if (usage >= 0.0) {
-                                    append(" • $${String.format(java.util.Locale.US, "%.3f", usage)}")
-                                }
-                                if (limit > 0.0) {
-                                    append(" / $${String.format(java.util.Locale.US, "%.2f", limit)}")
-                                }
-                                if (isFreeTier) {
-                                    append(" (Free Tier)")
-                                }
+                        override fun onResponse(call: okhttp3.Call, response: okhttp3.Response) {
+                            val result = try {
+                                response.use { checkKeyResponse(provider, trimmedKey, it) }
+                            } catch (e: Exception) {
+                                Result.failure(e)
                             }
-                        } catch (e: Exception) {
-                            "✓ Schlüssel gültig (OpenRouter)"
+                            continuation.resume(result)
                         }
-                        Result.success(successMessage)
-                    } else if (response.code == 401) {
-                        Result.failure(Exception("Schlüssel ungültig (401 Unauthorized)"))
-                    } else if (response.code == 403) {
-                        Result.failure(Exception("Zugriff verweigert (403 Forbidden)"))
-                    } else if (response.code == 429) {
-                        Result.failure(Exception("Ratenlimit erreicht (429 Rate Limit)"))
-                    } else {
-                        // Fallback ping via chat/completions if auth/key is unavailable
-                        testOpenRouterViaChat(trimmedKey, modelId)
-                    }
+                    })
                 }
-            }
+            } ?: Result.failure(SocketTimeoutException("Connection timed out (12 s)"))
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
-            Result.failure(Exception(e.message ?: "Verbindungstest fehlgeschlagen."))
+            Result.failure(e)
         }
     }
 
-    private fun testOpenRouterViaChat(apiKey: String, modelId: String): Result<String> {
-        return try {
-            val url = "https://openrouter.ai/api/v1/chat/completions"
-            val targetModel = sanitizeModelId(ModelProvider.OPENROUTER, modelId)
-            val pingJson = JSONObject().apply {
-                put("model", targetModel)
-                val messages = JSONArray().apply {
-                    put(JSONObject().apply {
-                        put("role", "user")
-                        put("content", "ping")
-                    })
-                }
-                put("messages", messages)
-                put("max_tokens", 5)
-            }
-
-            val request = Request.Builder()
-                .url(url)
-                .addHeader("Authorization", "Bearer $apiKey")
-                .addHeader("Content-Type", "application/json")
-                .addHeader("HTTP-Referer", "https://deklination.app")
-                .addHeader("X-Title", "Deklo")
-                .post(pingJson.toString().toRequestBody(jsonMediaType))
-                .build()
-
-            client.newCall(request).execute().use { response ->
-                val body = response.body?.string().orEmpty()
-                if (response.isSuccessful) {
-                    Result.success("✓ Schlüssel gültig (OpenRouter)")
-                } else {
-                    Result.failure(Exception(parseOpenAiErrorMessage(ModelProvider.OPENROUTER, response.code, body)))
-                }
-            }
-        } catch (e: Exception) {
-            Result.failure(Exception(e.message ?: "Verbindungstest fehlgeschlagen."))
+    private fun checkKeyResponse(provider: ModelProvider, trimmedKey: String, response: okhttp3.Response): Result<String> {
+        val body = response.body?.string().orEmpty()
+        return if (!response.isSuccessful) {
+            val detail = if (provider == ModelProvider.GEMINI) parseGeminiErrorMessage(response.code, body)
+                else parseOpenAiErrorMessage(provider, response.code, body)
+            Result.failure(IOException("HTTP ${response.code} • " + ErrorClassifierAndHealer.redactSensitiveText(detail, trimmedKey)))
+        } else {
+            val document = JSONObject(body)
+            val valid = if (provider == ModelProvider.GEMINI) document.optJSONArray("models") != null
+                else document.optJSONObject("data") != null
+            if (valid) Result.success(provider.displayName)
+            else Result.failure(IOException("Unexpected response from ${provider.displayName}"))
         }
     }
 
@@ -1259,7 +1214,8 @@ class GeminiDeclensionService @JvmOverloads constructor(
      */
     suspend fun fetchGeminiModelsPaginated(
         apiKey: String,
-        keySource: KeySource = KeySource.USER
+        keySource: KeySource = KeySource.USER,
+        onPage: suspend (String) -> Unit = {}
     ): GeminiCatalogHttpResult = withContext(ioDispatcher) {
         val trimmedKey = apiKey.trim()
         if (trimmedKey.isEmpty() || keySource == KeySource.NONE) {
@@ -1270,7 +1226,7 @@ class GeminiDeclensionService @JvmOverloads constructor(
             )
         }
 
-        if (!checkNetworkAvailable()) {
+        if (networkCheckOverride?.invoke() == false) {
             return@withContext GeminiCatalogHttpResult.Error(
                 reason = CatalogFallbackReason.OFFLINE,
                 keySource = keySource,
@@ -1278,6 +1234,7 @@ class GeminiDeclensionService @JvmOverloads constructor(
             )
         }
 
+        if (context != null && networkCheckOverride == null) GeminiRetirements.refresh(context)
         val aggregatedModels = JSONArray()
         var nextPageToken: String? = null
         val visitedTokens = mutableSetOf<String>()
@@ -1285,6 +1242,7 @@ class GeminiDeclensionService @JvmOverloads constructor(
 
         try {
             while (pageCount < MAX_CATALOG_PAGES) {
+                currentCoroutineContext().ensureActive()
                 pageCount++
                 val url = buildString {
                     append("$geminiBaseUrl/v1beta/models?pageSize=100")
@@ -1296,7 +1254,7 @@ class GeminiDeclensionService @JvmOverloads constructor(
 
                 val request = Request.Builder()
                     .url(url)
-                    .addHeader("x-goog-api-key", trimmedKey)
+                    .geminiCredentials(trimmedKey)
                     .get()
                     .build()
 
@@ -1305,23 +1263,19 @@ class GeminiDeclensionService @JvmOverloads constructor(
                     val body = response.body?.string().orEmpty()
                     if (!response.isSuccessful || body.isBlank()) {
                         val code = response.code
-                        val isAuth = code == 401 || code == 403 ||
-                            (code == 400 && (
-                                body.contains("API_KEY_INVALID", ignoreCase = true) ||
-                                    body.contains("API key not valid", ignoreCase = true)
-                                ))
+                        val isAuth = code == 401 || body.contains("API_KEY_INVALID") || body.contains("API key not valid", ignoreCase = true)
                         val reason = if (isAuth) CatalogFallbackReason.AUTH_ERROR else CatalogFallbackReason.SERVER_ERROR
                         val errorMsg = parseGeminiErrorMessage(code, body)
                         return@withContext GeminiCatalogHttpResult.Error(
                             reason = reason,
                             keySource = keySource,
                             statusCode = code,
-                            message = errorMsg
+                            message = ErrorClassifierAndHealer.redactSensitiveText("HTTP $code • $errorMsg", trimmedKey)
                         )
                     }
 
                     val root = JSONObject(body)
-                    val pageModels = root.optJSONArray("models")
+                    val pageModels = root.getJSONArray("models")
                     if (pageModels != null) {
                         for (i in 0 until pageModels.length()) {
                             val obj = pageModels.optJSONObject(i) ?: continue
@@ -1330,7 +1284,8 @@ class GeminiDeclensionService @JvmOverloads constructor(
                     }
 
                     val rawNext = root.optString("nextPageToken", "").trim()
-                    if (rawNext.isNotEmpty() && visitedTokens.add(rawNext)) {
+                    if (rawNext.isNotEmpty()) {
+                        require(visitedTokens.add(rawNext) && pageCount < MAX_CATALOG_PAGES) { "Incomplete Gemini catalog" }
                         pageTokenFromResponse = rawNext
                     }
                 }
@@ -1338,14 +1293,19 @@ class GeminiDeclensionService @JvmOverloads constructor(
                 if (pageTokenFromResponse == null) {
                     break
                 }
+                onPage(JSONObject().put("models", aggregatedModels).toString())
                 nextPageToken = pageTokenFromResponse
             }
 
+            currentCoroutineContext().ensureActive()
             val combined = JSONObject().put("models", aggregatedModels).toString()
             GeminiCatalogHttpResult.Success(combined)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: IOException) {
+            if (e.message.equals("Canceled", true)) throw CancellationException("Catalog canceled", e)
             GeminiCatalogHttpResult.Error(
-                reason = CatalogFallbackReason.OFFLINE,
+                reason = if (!checkNetworkAvailable()) CatalogFallbackReason.OFFLINE else CatalogFallbackReason.SERVER_ERROR,
                 keySource = keySource,
                 message = e.message ?: "Offline"
             )
@@ -1372,9 +1332,7 @@ class GeminiDeclensionService @JvmOverloads constructor(
      * Dynamically fetches the list of available models from OpenRouter API
      */
     suspend fun fetchOpenRouterModelsFromApi(apiKey: String = ""): Result<String> = withContext(Dispatchers.IO) {
-        if (context != null && !NetworkUtils.isNetworkAvailable(context)) {
-            return@withContext Result.failure(IOException("Keine Internetverbindung"))
-        }
+
 
         try {
             val url = "https://openrouter.ai/api/v1/models"
@@ -1383,11 +1341,6 @@ class GeminiDeclensionService @JvmOverloads constructor(
                 .addHeader("HTTP-Referer", "https://deklination.app")
                 .addHeader("X-Title", "Deklo")
                 .get()
-
-            val trimmedKey = apiKey.trim()
-            if (trimmedKey.isNotEmpty()) {
-                requestBuilder.addHeader("Authorization", "Bearer $trimmedKey")
-            }
 
             client.newCall(requestBuilder.build()).execute().use { response ->
                 val body = response.body?.string().orEmpty()
@@ -1745,10 +1698,12 @@ class GeminiDeclensionService @JvmOverloads constructor(
             when {
                 status.equals("API_KEY_INVALID", ignoreCase = true) ||
                 code == 401 ||
-                (code in listOf(400, 403) && (message?.contains("API key", ignoreCase = true) == true || message?.contains("API_KEY", ignoreCase = true) == true)) ->
-                    "Invalid Gemini API Key. Please check your key at ai.google.dev."
+                responseBody.contains("API_KEY_INVALID") ->
+                    "Invalid Gemini API key"
+                code == 403 ->
+                    ErrorClassifierAndHealer.redactSensitiveText(message ?: "Access denied. Check key restrictions.")
                 code == 404 ->
-                    "Ausgewähltes Gemini-Modell wurde nicht gefunden. Bitte wählen Sie ein anderes Modell (z. B. gemini-3.8-flash)."
+                    "Ausgewähltes Gemini-Modell wurde nicht gefunden. Bitte wählen Sie ein anderes Modell."
                 code == 429 || status.equals("RESOURCE_EXHAUSTED", ignoreCase = true) ->
                     "Gemini API Kontingent erreicht (429). Bitte warten Sie einen Moment oder wählen Sie ein anderes Modell."
                 !message.isNullOrBlank() ->

@@ -30,13 +30,15 @@ interface WordHistoryDao {
         if (entities.isNotEmpty()) {
             val seen = HashSet<String>(entities.size)
             val normalized = ArrayList<WordHistoryEntity>(entities.size)
+            val usedIds = HashSet<Long>()
+            var nextId = entities.maxOfOrNull { it.id }?.coerceAtLeast(0L) ?: 0L
             for (entity in entities) {
                 val cleanWord = entity.word.trim()
                 if (cleanWord.isBlank() || cleanWord.equals("null", ignoreCase = true)) continue
                 val dedupKey = "${cleanWord.lowercase()}_${entity.type.trim().lowercase()}"
                 if (seen.add(dedupKey)) {
-                    // Reset id = 0L so Room auto-generates strictly unique primary keys without overwriting colliding IDs
-                    normalized.add(entity.copy(id = 0L, word = cleanWord))
+                    val id = if (entity.id > 0 && usedIds.add(entity.id)) entity.id else ++nextId
+                    normalized.add(entity.copy(id = id, word = cleanWord))
                 }
             }
             for (chunk in normalized.chunked(250)) {

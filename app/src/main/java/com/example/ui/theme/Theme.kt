@@ -124,8 +124,9 @@ fun MyApplicationTheme(
         LocalIsDarkTheme provides darkTheme
     ) {
         MaterialTheme(
-            colorScheme = colorScheme,
+            colorScheme = colorScheme.matteSurfaces(darkTheme),
             typography = Typography,
+            shapes = ControlMetrics.materialShapes,
             content = content
         )
     }

@@ -1,5 +1,11 @@
 package com.example
 
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.width
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.unit.dp
 import android.app.Application
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalLayoutDirection
@@ -8,6 +14,8 @@ import androidx.compose.ui.test.getBoundsInRoot
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.performClick
 import androidx.test.core.app.ApplicationProvider
 import com.example.data.model.GrammarType
@@ -32,6 +40,74 @@ class SearchCategoriesCapsuleTest {
 
     @get:Rule
     val composeTestRule = createComposeRule()
+
+    @Test
+    fun aiToolbarButtonOpensGeminiSettingsWithDamagedCache() =
+        openAiSettings("gemini", "cached_gemini_catalog_envelope_v3")
+
+    @Test
+    fun aiToolbarButtonOpensRouterSettingsWithDamagedCache() =
+        openAiSettings("openrouter", "cached_openrouter_models_v2_json")
+
+    private fun openAiSettings(provider: String, cacheKey: String) {
+        val app = ApplicationProvider.getApplicationContext<Application>()
+        val vm = MainViewModel(app)
+        composeTestRule.setContent { MyApplicationTheme { MainScreen(viewModel = vm) } }
+        composeTestRule.waitForIdle()
+        app.getSharedPreferences("api_key_preferences", 0).edit()
+            .putString("selected_model_provider", provider)
+            .putInt(cacheKey, 0).commit()
+        composeTestRule.onNodeWithTag("active_model_pill").performClick()
+        composeTestRule.onNodeWithTag("api_key_dialog").assertIsDisplayed()
+        assertEquals(provider, vm.uiState.value.selectedProvider.id)
+    }
+
+    @Test
+    fun overflowingRailKeepsItsFrameWhenScrolled() {
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                Box(Modifier.width(200.dp)) {
+                    com.example.ui.components.LabeledCapsules(
+                        listOf("Expressions", "Adjectives", "Sentences", "Conjugations"), 0, {},
+                        Modifier.testTag("frame"), iconAndGap = 80.dp, tag = { "cell_$it" }
+                    ) { i, _ -> com.example.ui.components.CapsuleLabel("Label $i") }
+                }
+            }
+        }
+        val frame = composeTestRule.onNodeWithTag("frame")
+        val bounds = frame.getBoundsInRoot()
+        composeTestRule.onNodeWithTag("cell_3").performScrollTo().assertIsDisplayed()
+        assertEquals(bounds, frame.getBoundsInRoot())
+    }
+
+    @Test
+    fun germanSortHeaderOmitsTheAllCategoryBadge() {
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                com.example.ui.components.HistorySortBottomSheet(
+                    currentSortOption = com.example.util.HistorySortOption(),
+                    selectedCategoryIndex = 0,
+                    onSortOptionChanged = {},
+                    onDismissRequest = {},
+                    appLanguage = "de"
+                )
+            }
+        }
+        composeTestRule.onNodeWithText(AppStrings.get("de").sortSheetTitle).assertIsDisplayed()
+        composeTestRule.onNodeWithText("Alle").assertDoesNotExist()
+    }
+
+    @Test
+    fun draggingAcrossRailSelectsFinalTab() {
+        var selected = GrammarType.NOMEN
+        composeTestRule.setContent {
+            MyApplicationTheme {
+                SearchCategoryCapsuleBar(selected, AppStrings.get("en"), { selected = it })
+            }
+        }
+        composeTestRule.onNodeWithTag("grammar_type_toggle_bar").performTouchInput { swipeRight() }
+        composeTestRule.runOnIdle { assertEquals(GrammarType.ADJEKTIV, selected) }
+    }
 
     @Test
     fun testHistoryFilterCategoriesRenderInSingleCapsuleTape() {

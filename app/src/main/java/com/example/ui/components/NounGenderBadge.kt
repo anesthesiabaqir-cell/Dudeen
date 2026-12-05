@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.theme.ControlMetrics
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Box
@@ -142,9 +143,9 @@ fun NounGenderBadge(
 
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(6.dp))
+            .clip(ControlMetrics.smallShape)
             .background(bgBrush)
-            .border(1.dp, borderColor, RoundedCornerShape(6.dp))
+            .border(1.dp, borderColor, ControlMetrics.smallShape)
             .padding(horizontal = 8.dp, vertical = 2.dp)
             .testTag("noun_gender_badge"),
         contentAlignment = Alignment.Center

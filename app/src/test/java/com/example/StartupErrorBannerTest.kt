@@ -58,7 +58,7 @@ class StartupErrorBannerTest {
     @Test
     fun `notebook custom key suppresses warning banner once startup finishes without flashing`() {
         val repo = com.example.data.notebook.NotebookRepository(application)
-        val active = repo.getActiveNotebook()
+        val active = repo.getActiveNotebook() ?: repo.createNotebook("Deklo")
         repo.saveNotebookSettings(
             active.id,
             active.settings.copy(customApiKey = "AIzaSyNotebookOnlyKey999")

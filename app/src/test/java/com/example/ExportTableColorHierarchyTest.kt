@@ -273,6 +273,13 @@ class ExportTableColorHierarchyTest {
         assertEquals(0, composeTestRule.onAllNodesWithTag("body_color_reset").fetchSemanticsNodes().size)
         assertEquals(0, composeTestRule.onAllNodesWithTag("header_color_reset").fetchSemanticsNodes().size)
 
+        for (target in listOf("body", "header")) {
+            composeTestRule.onNodeWithTag("${target}_color_selector").performScrollTo().performClick()
+            composeTestRule.onNodeWithTag("export_preview_header_text", useUnmergedTree = true).assertExists()
+            composeTestRule.onNodeWithTag("export_preview_body_text", useUnmergedTree = true).assertExists()
+            composeTestRule.onNodeWithTag("color_picker_cancel_button").performScrollTo().performClick()
+        }
+
         // Scroll to Dedicated Export Table Color card & Mode Switcher (Calm vs Vivid)
         composeTestRule.onNodeWithTag("export_table_color_card", useUnmergedTree = true).assertExists()
         composeTestRule.onNodeWithText("Tabellenfarbe (Hintergrund)").performScrollTo().assertIsDisplayed()

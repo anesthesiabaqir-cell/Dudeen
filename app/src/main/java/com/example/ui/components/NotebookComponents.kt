@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.theme.ControlMetrics
 import android.net.Uri
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -31,8 +32,9 @@ import androidx.compose.material.icons.filled.Book
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Checklist
-import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Folder
 import androidx.compose.material.icons.filled.FolderSpecial
@@ -54,6 +56,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CheckboxDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
@@ -85,9 +88,12 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.material3.MaterialTheme
+import com.example.ui.theme.GeoBorder
 import com.example.data.notebook.BackupNotebookEntry
 import com.example.data.notebook.BackupNotebookSourceType
 import com.example.data.notebook.Notebook
+import com.example.data.notebook.PrimaryNotebooksLoadState
 import com.example.ui.i18n.AppStrings
 import com.example.ui.theme.AppThemePackage
 
@@ -111,7 +117,9 @@ fun NotebookSwitcher(
     appLanguage: String = "de",
     backupNotebooks: List<BackupNotebookEntry> = emptyList(),
     onPromoteBackupNotebook: (BackupNotebookEntry) -> Unit = {},
-    onOpenDropdown: () -> Unit = {}
+    onOpenDropdown: () -> Unit = {},
+    primaryNotebooksLoadState: PrimaryNotebooksLoadState = PrimaryNotebooksLoadState.LOADED,
+    onRetryLoadPrimary: () -> Unit = {}
 ) {
     var expanded by remember { mutableStateOf(false) }
     var selectedTab by remember { mutableStateOf(DropdownNotebookTab.PRIMARY) }
@@ -120,35 +128,66 @@ fun NotebookSwitcher(
 
     CompositionLocalProvider(LocalLayoutDirection provides strings.language.layoutDirection) {
         Box(modifier = modifier) {
+            val surface = MaterialTheme.colorScheme.surfaceContainerHigh
+            val shape = RoundedCornerShape(22.dp)
+            val resolvedButtonLabel = when {
+                activeNotebook?.name?.isNotBlank() == true -> activeNotebook.name
+                primaryNotebooksLoadState == PrimaryNotebooksLoadState.LOADING -> strings.loadingNotebooksLabel
+                primaryNotebooksLoadState == PrimaryNotebooksLoadState.UNAVAILABLE -> strings.primaryStorageUnavailableTitle
+                else -> com.example.data.notebook.NotebookRepository.PLACEHOLDER_NOTEBOOK_NAME
+            }
             Surface(
                 onClick = {
                     onOpenDropdown()
                     expanded = true
                 },
-                shape = RoundedCornerShape(12.dp),
-                color = palette.cardSurfaceSubtle,
-                border = BorderStroke(1.dp, palette.cardBorder),
+                shape = shape,
+                color = surface,
+                border = BorderStroke(1.dp, GeoBorder),
                 modifier = Modifier
-                    .widthIn(max = 195.dp)
+                    .height(42.dp)
                     .testTag("notebook_switcher_button")
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                    modifier = Modifier.padding(horizontal = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.MenuBook,
-                        contentDescription = strings.notebookLabelPrefix,
-                        tint = palette.primary,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    when {
+                        activeNotebook == null && primaryNotebooksLoadState == PrimaryNotebooksLoadState.LOADING -> {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(16.dp),
+                                strokeWidth = 2.dp,
+                                color = palette.primary
+                            )
+                        }
+                        activeNotebook == null && primaryNotebooksLoadState == PrimaryNotebooksLoadState.UNAVAILABLE -> {
+                            Icon(
+                                imageVector = Icons.Default.ErrorOutline,
+                                contentDescription = strings.primaryStorageUnavailableTitle,
+                                tint = palette.error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                        else -> {
+                            Icon(
+                                imageVector = Icons.Default.MenuBook,
+                                contentDescription = strings.notebookLabelPrefix,
+                                tint = palette.primary,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
 
                     Text(
-                        text = activeNotebook?.name?.takeIf { it.isNotBlank() } ?: "",
+                        text = resolvedButtonLabel,
                         fontSize = 15.sp,
                         fontWeight = FontWeight.Bold,
-                        color = palette.onSurface,
+                        color = if (activeNotebook == null && primaryNotebooksLoadState == PrimaryNotebooksLoadState.UNAVAILABLE) {
+                            palette.error
+                        } else {
+                            palette.onSurface
+                        },
                         maxLines = 1,
                         softWrap = false,
                         overflow = TextOverflow.Ellipsis
@@ -239,7 +278,7 @@ fun NotebookSwitcher(
             DropdownMenu(
                 expanded = expanded,
                 onDismissRequest = { expanded = false },
-                shape = RoundedCornerShape(12.dp),
+                shape = ControlMetrics.shape,
                 containerColor = palette.dialogSurface,
                 border = BorderStroke(1.dp, palette.cardBorder),
                 modifier = Modifier
@@ -343,70 +382,200 @@ fun NotebookSwitcher(
                         ) {
                             when (selectedTab) {
                                 DropdownNotebookTab.PRIMARY -> {
-                                    orderedPrimaryNotebooks.forEach { notebook ->
-                                        val isActive = notebook.id == activeNotebook?.id
-                                        val themeColor = remember(notebook.settings.themeColorId) {
-                                            AppThemePackage.fromId(notebook.settings.themeColorId).primary
-                                        }
-
-                                        DropdownMenuItem(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .height(itemRowHeight)
-                                                .testTag("dropdown_notebook_item_${notebook.id}"),
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
-                                            text = {
+                                    if (orderedPrimaryNotebooks.isEmpty()) {
+                                        when (primaryNotebooksLoadState) {
+                                            PrimaryNotebooksLoadState.LOADING -> {
                                                 Row(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .height(itemRowHeight)
+                                                        .padding(horizontal = 12.dp)
+                                                        .testTag("dropdown_notebook_loading"),
                                                     verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                    modifier = Modifier.fillMaxWidth()
+                                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                                                 ) {
-                                                    Box(
-                                                        modifier = Modifier
-                                                            .size(8.dp)
-                                                            .clip(CircleShape)
-                                                            .background(themeColor)
+                                                    CircularProgressIndicator(
+                                                        modifier = Modifier.size(14.dp),
+                                                        strokeWidth = 2.dp,
+                                                        color = palette.primary
                                                     )
-
-                                                    Column(
-                                                        modifier = Modifier.weight(1f),
-                                                        verticalArrangement = Arrangement.Center
-                                                    ) {
-                                                        Text(
-                                                            text = notebook.name,
-                                                            fontSize = 12.5.sp,
-                                                            lineHeight = 14.sp,
-                                                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
-                                                            color = if (isActive) palette.primary else palette.onSurface,
-                                                            maxLines = 1,
-                                                            softWrap = false,
-                                                            overflow = TextOverflow.Ellipsis
-                                                        )
-                                                        Text(
-                                                            text = strings.wordsCount(notebook.wordCount),
-                                                            fontSize = 10.sp,
-                                                            lineHeight = 12.sp,
-                                                            color = palette.onSurfaceVariant,
-                                                            maxLines = 1,
-                                                            softWrap = false
-                                                        )
-                                                    }
-
-                                                    if (isActive) {
-                                                        Icon(
-                                                            imageVector = Icons.Default.Check,
-                                                            contentDescription = strings.activeNotebookBadge,
-                                                            tint = palette.primary,
-                                                            modifier = Modifier.size(14.dp)
-                                                        )
-                                                    }
+                                                    Text(
+                                                        text = strings.loadingNotebooksLabel,
+                                                        fontSize = 12.sp,
+                                                        color = palette.onSurfaceVariant,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
                                                 }
-                                            },
-                                            onClick = {
-                                                expanded = false
-                                                onSelectNotebook(notebook.id)
                                             }
-                                        )
+                                            PrimaryNotebooksLoadState.UNAVAILABLE -> {
+                                                DropdownMenuItem(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = itemRowHeight)
+                                                        .testTag("dropdown_notebook_unavailable"),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                                    text = {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                            modifier = Modifier.fillMaxWidth()
+                                                        ) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.ErrorOutline,
+                                                                contentDescription = strings.primaryStorageUnavailableTitle,
+                                                                tint = palette.error,
+                                                                modifier = Modifier.size(16.dp)
+                                                            )
+                                                            Column(modifier = Modifier.weight(1f)) {
+                                                                Text(
+                                                                    text = strings.primaryStorageUnavailableTitle,
+                                                                    fontSize = 12.sp,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    color = palette.error,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                                Text(
+                                                                    text = strings.retryLoadButton,
+                                                                    fontSize = 10.sp,
+                                                                    color = palette.primary,
+                                                                    maxLines = 1
+                                                                )
+                                                            }
+                                                        }
+                                                    },
+                                                    onClick = {
+                                                        expanded = false
+                                                        onRetryLoadPrimary()
+                                                    }
+                                                )
+                                            }
+                                            PrimaryNotebooksLoadState.LOADED -> {
+                                                DropdownMenuItem(
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .heightIn(min = itemRowHeight)
+                                                        .testTag("dropdown_notebook_placeholder_deklo"),
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                                    text = {
+                                                        Row(
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                            modifier = Modifier.fillMaxWidth()
+                                                        ) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(8.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(palette.primary)
+                                                            )
+
+                                                            Column(
+                                                                modifier = Modifier.weight(1f),
+                                                                verticalArrangement = Arrangement.Center
+                                                            ) {
+                                                                Text(
+                                                                    text = com.example.data.notebook.NotebookRepository.PLACEHOLDER_NOTEBOOK_NAME,
+                                                                    fontSize = 12.5.sp,
+                                                                    lineHeight = 14.sp,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = palette.primary,
+                                                                    maxLines = 1,
+                                                                    softWrap = false,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                                Text(
+                                                                    text = strings.dekloEmptyPlaceholderSubtitle,
+                                                                    fontSize = 10.sp,
+                                                                    lineHeight = 12.sp,
+                                                                    color = palette.onSurfaceVariant,
+                                                                    maxLines = 1,
+                                                                    softWrap = false,
+                                                                    overflow = TextOverflow.Ellipsis
+                                                                )
+                                                            }
+
+                                                            Icon(
+                                                                imageVector = Icons.Default.Check,
+                                                                contentDescription = strings.activeNotebookBadge,
+                                                                tint = palette.primary,
+                                                                modifier = Modifier.size(14.dp)
+                                                            )
+                                                        }
+                                                    },
+                                                    onClick = {
+                                                        expanded = false
+                                                    }
+                                                )
+                                            }
+                                        }
+                                    } else {
+                                        orderedPrimaryNotebooks.forEach { notebook ->
+                                            val isActive = notebook.id == activeNotebook?.id
+                                            val themeColor = remember(notebook.settings.themeColorId) {
+                                                AppThemePackage.fromId(notebook.settings.themeColorId).primary
+                                            }
+
+                                            DropdownMenuItem(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(itemRowHeight)
+                                                    .testTag("dropdown_notebook_item_${notebook.id}"),
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp),
+                                                text = {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                        modifier = Modifier.fillMaxWidth()
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .size(8.dp)
+                                                                .clip(CircleShape)
+                                                                .background(themeColor)
+                                                        )
+
+                                                        Column(
+                                                            modifier = Modifier.weight(1f),
+                                                            verticalArrangement = Arrangement.Center
+                                                        ) {
+                                                            Text(
+                                                                text = notebook.name,
+                                                                fontSize = 12.5.sp,
+                                                                lineHeight = 14.sp,
+                                                                fontWeight = if (isActive) FontWeight.Bold else FontWeight.Normal,
+                                                                color = if (isActive) palette.primary else palette.onSurface,
+                                                                maxLines = 1,
+                                                                softWrap = false,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                            Text(
+                                                                text = strings.wordsCount(notebook.wordCount),
+                                                                fontSize = 10.sp,
+                                                                lineHeight = 12.sp,
+                                                                color = palette.onSurfaceVariant,
+                                                                maxLines = 1,
+                                                                softWrap = false
+                                                            )
+                                                        }
+
+                                                        if (isActive) {
+                                                            Icon(
+                                                                imageVector = Icons.Default.Check,
+                                                                contentDescription = strings.activeNotebookBadge,
+                                                                tint = palette.primary,
+                                                                modifier = Modifier.size(14.dp)
+                                                            )
+                                                        }
+                                                    }
+                                                },
+                                                onClick = {
+                                                    expanded = false
+                                                    onSelectNotebook(notebook.id)
+                                                }
+                                            )
+                                        }
                                     }
                                 }
 
@@ -495,7 +664,7 @@ fun NotebookSwitcher(
                     DropdownMenuItem(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(36.dp),
+                            .height(ControlMetrics.compact),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                         text = {
                             Row(
@@ -528,7 +697,7 @@ fun NotebookSwitcher(
                     DropdownMenuItem(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(36.dp),
+                            .height(ControlMetrics.compact),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                         text = {
                             Row(
@@ -621,6 +790,7 @@ fun CreateNotebookDialog(
                     )
 
                     OutlinedTextField(
+                        shape = ControlMetrics.shape,
                         value = notebookName,
                         onValueChange = { notebookName = it },
                         label = {
@@ -720,7 +890,7 @@ fun CreateNotebookDialog(
                                 }
                                 Surface(
                                     onClick = { selectedThemeMode = modeKey },
-                                    shape = RoundedCornerShape(8.dp),
+                                    shape = ControlMetrics.shape,
                                     color = if (isSelected) palette.primaryContainer else palette.cardSurface,
                                     border = BorderStroke(if (isSelected) 1.5.dp else 1.dp, if (isSelected) palette.primary else palette.cardBorder),
                                     modifier = Modifier.weight(1f)
@@ -759,7 +929,7 @@ fun CreateNotebookDialog(
                 )
             },
             containerColor = palette.dialogSurface,
-            shape = RoundedCornerShape(16.dp)
+            shape = ControlMetrics.panel
         )
     }
 }
@@ -849,7 +1019,7 @@ fun JsonExportActionDialog(
             modifier = Modifier
                 .fillMaxWidth(0.92f)
                 .testTag("json_export_action_dialog"),
-            shape = RoundedCornerShape(16.dp),
+            shape = ControlMetrics.panel,
             containerColor = palette.dialogSurface,
             title = {
                 Column(
@@ -860,7 +1030,7 @@ fun JsonExportActionDialog(
                     Box(
                         modifier = Modifier
                             .size(52.dp)
-                            .clip(RoundedCornerShape(16.dp))
+                            .clip(ControlMetrics.panel)
                             .background(palette.primaryContainer),
                         contentAlignment = Alignment.Center
                     ) {
@@ -889,7 +1059,7 @@ fun JsonExportActionDialog(
                 ) {
                     // File summary card
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = ControlMetrics.panel,
                         color = palette.cardSurface,
                         border = BorderStroke(1.dp, palette.cardBorder),
                         modifier = Modifier.fillMaxWidth()
@@ -904,7 +1074,7 @@ fun JsonExportActionDialog(
                             Box(
                                 modifier = Modifier
                                     .size(38.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .clip(ControlMetrics.shape)
                                     .background(palette.secondaryContainer),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -959,8 +1129,8 @@ fun JsonExportActionDialog(
                             onClick = onShare,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(44.dp),
-                            shape = RoundedCornerShape(10.dp),
+                                .height(ControlMetrics.primary),
+                            shape = ControlMetrics.shape,
                             border = BorderStroke(1.dp, palette.cardBorder),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 contentColor = palette.onSurface
@@ -976,8 +1146,8 @@ fun JsonExportActionDialog(
                             Spacer(modifier = Modifier.width(6.dp))
                             AutoSizingText(
                                 text = strings.share,
-                                maxFontSize = 12.5.sp,
-                                minFontSize = 9.5.sp,
+                                maxFontSize = 12.sp,
+                                minFontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.onSurface
                             )
@@ -987,8 +1157,8 @@ fun JsonExportActionDialog(
                             onClick = onSaveToFile,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(44.dp),
-                            shape = RoundedCornerShape(10.dp),
+                                .height(ControlMetrics.primary),
+                            shape = ControlMetrics.shape,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = palette.primary,
                                 contentColor = palette.onPrimary
@@ -1004,8 +1174,8 @@ fun JsonExportActionDialog(
                             Spacer(modifier = Modifier.width(6.dp))
                             AutoSizingText(
                                 text = strings.confirm,
-                                maxFontSize = 12.5.sp,
-                                minFontSize = 9.5.sp,
+                                maxFontSize = 12.sp,
+                                minFontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = palette.onPrimary
                             )
@@ -1016,16 +1186,16 @@ fun JsonExportActionDialog(
                         onClick = onDismiss,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(42.dp),
-                        shape = RoundedCornerShape(10.dp),
+                            .height(ControlMetrics.standard),
+                        shape = ControlMetrics.shape,
                         border = BorderStroke(1.dp, palette.cardBorder),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.onSurface),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                     ) {
                         AutoSizingText(
                             text = strings.cancel,
-                            maxFontSize = 12.5.sp,
-                            minFontSize = 9.5.sp,
+                            maxFontSize = 12.sp,
+                            minFontSize = 10.sp,
                             color = palette.onSurface,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -1092,11 +1262,11 @@ fun SelectNotebooksExportDialog(
                             onClick = {
                                 selectedIds = if (areAllSelected) emptySet() else notebooks.map { it.id }.toSet()
                             },
-                            shape = RoundedCornerShape(10.dp),
+                            shape = ControlMetrics.shape,
                             border = BorderStroke(1.dp, palette.cardBorder),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.onSurface),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                            modifier = Modifier.height(34.dp)
+                            modifier = Modifier.height(ControlMetrics.compact)
                         ) {
                             AutoSizingText(
                                 text = strings.selectAll,
@@ -1110,7 +1280,7 @@ fun SelectNotebooksExportDialog(
 
                     // List of notebooks with checkboxes inside bordered container
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = ControlMetrics.shape,
                         color = palette.sectionSurface,
                         border = BorderStroke(1.dp, palette.sectionBorder),
                         modifier = Modifier
@@ -1128,12 +1298,12 @@ fun SelectNotebooksExportDialog(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(8.dp))
+                                        .clip(ControlMetrics.shape)
                                         .background(if (isChecked) palette.primaryContainer.copy(alpha = 0.35f) else Color.Transparent)
                                         .border(
                                             width = if (isChecked) 1.5.dp else 1.dp,
                                             color = if (isChecked) palette.primary else Color.Transparent,
-                                            shape = RoundedCornerShape(8.dp)
+                                            shape = ControlMetrics.shape
                                         )
                                         .clickable {
                                             selectedIds = if (isChecked) {
@@ -1189,7 +1359,7 @@ fun SelectNotebooksExportDialog(
 
                     Surface(
                         onClick = { exportMode = "combined" },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = ControlMetrics.shape,
                         color = if (exportMode == "combined") palette.primaryContainer.copy(alpha = 0.3f) else palette.cardSurface,
                         border = BorderStroke(
                             if (exportMode == "combined") 1.5.dp else 1.dp,
@@ -1226,7 +1396,7 @@ fun SelectNotebooksExportDialog(
 
                     Surface(
                         onClick = { exportMode = "separate" },
-                        shape = RoundedCornerShape(10.dp),
+                        shape = ControlMetrics.shape,
                         color = if (exportMode == "separate") palette.primaryContainer.copy(alpha = 0.3f) else palette.cardSurface,
                         border = BorderStroke(
                             if (exportMode == "separate") 1.5.dp else 1.dp,
@@ -1280,7 +1450,7 @@ fun SelectNotebooksExportDialog(
                 )
             },
             containerColor = palette.dialogSurface,
-            shape = RoundedCornerShape(16.dp)
+            shape = ControlMetrics.panel
         )
     }
 }
@@ -1357,7 +1527,7 @@ fun ImportSingleChoiceDialog(
                         ),
                         singleLine = true,
                         maxLines = 1,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = ControlMetrics.shape,
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp),
@@ -1383,8 +1553,8 @@ fun ImportSingleChoiceDialog(
                         onClick = { onCreateAsNew(notebookName.trim().ifBlank { detectedName }) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp),
-                        shape = RoundedCornerShape(10.dp),
+                            .height(ControlMetrics.primary),
+                        shape = ControlMetrics.shape,
                         border = BorderStroke(1.dp, palette.cardBorder),
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = palette.onSurface
@@ -1404,8 +1574,8 @@ fun ImportSingleChoiceDialog(
                         onClick = onMergeIntoActive,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp),
-                        shape = RoundedCornerShape(10.dp),
+                            .height(ControlMetrics.primary),
+                        shape = ControlMetrics.shape,
                         border = BorderStroke(1.dp, palette.cardBorder),
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = palette.onSurface
@@ -1425,16 +1595,16 @@ fun ImportSingleChoiceDialog(
                         onClick = onDismiss,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(42.dp),
-                        shape = RoundedCornerShape(10.dp),
+                            .height(ControlMetrics.standard),
+                        shape = ControlMetrics.shape,
                         border = BorderStroke(1.dp, palette.cardBorder),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.onSurface),
                         contentPadding = PaddingValues(horizontal = 12.dp)
                     ) {
                         AutoSizingText(
                             text = strings.cancel,
-                            maxFontSize = 13.sp,
-                            minFontSize = 9.5.sp,
+                            maxFontSize = 12.sp,
+                            minFontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.onSurface
                         )
@@ -1442,7 +1612,7 @@ fun ImportSingleChoiceDialog(
                 }
             },
             containerColor = palette.dialogSurface,
-            shape = RoundedCornerShape(16.dp)
+            shape = ControlMetrics.panel
         )
     }
 }
@@ -1518,7 +1688,7 @@ fun ImportMultiChoiceDialog(
                         ),
                         singleLine = true,
                         maxLines = 1,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = ControlMetrics.shape,
                         modifier = Modifier
                             .fillMaxWidth()
                             .defaultMinSize(minHeight = 48.dp),
@@ -1544,8 +1714,8 @@ fun ImportMultiChoiceDialog(
                         onClick = onImportAllSeparate,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp),
-                        shape = RoundedCornerShape(10.dp),
+                            .height(ControlMetrics.primary),
+                        shape = ControlMetrics.shape,
                         border = BorderStroke(1.dp, palette.cardBorder),
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = palette.onSurface
@@ -1565,8 +1735,8 @@ fun ImportMultiChoiceDialog(
                         onClick = { onImportAsSingle(singleNotebookName.trim().ifBlank { fallbackName }) },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(44.dp),
-                        shape = RoundedCornerShape(10.dp),
+                            .height(ControlMetrics.primary),
+                        shape = ControlMetrics.shape,
                         border = BorderStroke(1.dp, palette.cardBorder),
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = palette.onSurface
@@ -1586,16 +1756,16 @@ fun ImportMultiChoiceDialog(
                         onClick = onDismiss,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(42.dp),
-                        shape = RoundedCornerShape(10.dp),
+                            .height(ControlMetrics.standard),
+                        shape = ControlMetrics.shape,
                         border = BorderStroke(1.dp, palette.cardBorder),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = palette.onSurface),
                         contentPadding = PaddingValues(horizontal = 12.dp)
                     ) {
                         AutoSizingText(
                             text = strings.cancel,
-                            maxFontSize = 13.sp,
-                            minFontSize = 9.5.sp,
+                            maxFontSize = 12.sp,
+                            minFontSize = 10.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = palette.onSurface
                         )
@@ -1603,7 +1773,7 @@ fun ImportMultiChoiceDialog(
                 }
             },
             containerColor = palette.dialogSurface,
-            shape = RoundedCornerShape(16.dp)
+            shape = ControlMetrics.panel
         )
     }
 }
@@ -1657,7 +1827,7 @@ fun PostImportApiKeyDialog(
                     )
 
                     Surface(
-                        shape = RoundedCornerShape(10.dp),
+                        shape = ControlMetrics.shape,
                         color = palette.cardSurface,
                         border = BorderStroke(1.dp, palette.cardBorder),
                         modifier = Modifier.fillMaxWidth()
@@ -1683,6 +1853,7 @@ fun PostImportApiKeyDialog(
                     }
 
                     OutlinedTextField(
+                        shape = ControlMetrics.shape,
                         value = keyInput,
                         onValueChange = { keyInput = it },
                         label = { Text(strings.apiKeyPlaceholder) },
@@ -1719,7 +1890,217 @@ fun PostImportApiKeyDialog(
                 )
             },
             containerColor = palette.dialogSurface,
-            shape = RoundedCornerShape(16.dp)
+            shape = ControlMetrics.panel
+        )
+    }
+}
+
+/**
+ * Prompts user to name their first notebook when a search result is obtained
+ * while in the empty Deklo UI placeholder state.
+ */
+@Composable
+fun FirstSearchNameNotebookDialog(
+    onDismiss: () -> Unit,
+    onSave: (name: String) -> Unit,
+    appLanguage: String = "de",
+    errorMessage: String? = null
+) {
+    var notebookName by remember { mutableStateOf("") }
+    val strings = remember(appLanguage) { AppStrings.get(appLanguage) }
+    val palette = rememberNotebookDialogPalette()
+
+    val titleText = when (strings.language) {
+        com.example.ui.i18n.AppLanguage.DE -> "Notizbuch benennen"
+        com.example.ui.i18n.AppLanguage.EN -> "Name Notebook"
+        com.example.ui.i18n.AppLanguage.AR -> "تسمية دفتر الملاحظات"
+    }
+    val promptText = when (strings.language) {
+        com.example.ui.i18n.AppLanguage.DE -> "Geben Sie einen Namen für Ihr erstes Notizbuch ein, um diesen Suchbegriff zu speichern:"
+        com.example.ui.i18n.AppLanguage.EN -> "Enter a name for your first notebook to save this search result:"
+        com.example.ui.i18n.AppLanguage.AR -> "أدخل اسماً لدفتر ملاحظاتك الأول لحفظ نتيجة البحث هذه:"
+    }
+
+    CompositionLocalProvider(LocalLayoutDirection provides strings.language.layoutDirection) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.MenuBook,
+                        contentDescription = null,
+                        tint = palette.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        text = titleText,
+                        fontSize = 17.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = promptText,
+                        fontSize = 13.sp,
+                        color = palette.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        shape = ControlMetrics.shape,
+                        value = notebookName,
+                        onValueChange = { notebookName = it },
+                        label = { Text(strings.notebookNameFieldLabel) },
+                        isError = errorMessage != null,
+                        singleLine = true,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("first_search_notebook_name_input"),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = palette.primary,
+                            unfocusedBorderColor = palette.cardBorder,
+                            focusedLabelColor = palette.primary,
+                            cursorColor = palette.primary
+                        )
+                    )
+                    if (errorMessage != null) {
+                        Text(
+                            text = errorMessage,
+                            color = androidx.compose.material3.MaterialTheme.colorScheme.error,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                UnifiedTwoButtonBar(
+                    cancelLabel = strings.cancel,
+                    confirmLabel = strings.save,
+                    onCancel = onDismiss,
+                    onConfirm = {
+                        val trimmed = notebookName.trim()
+                        if (trimmed.isNotBlank()) {
+                            onSave(trimmed)
+                        }
+                    },
+                    palette = palette,
+                    confirmEnabled = notebookName.trim().isNotBlank()
+                )
+            },
+            containerColor = palette.dialogSurface,
+            shape = ControlMetrics.panel
+        )
+    }
+}
+
+/**
+ * Explains and requests storage deletion permission when attempting to delete a notebook.
+ */
+@Composable
+fun DeletionPermissionDialog(
+    notebookName: String,
+    permissionState: com.example.data.notebook.DeletionPermissionState,
+    onConfirmAppOwned: () -> Unit,
+    onRequestExternalSaf: () -> Unit,
+    onDismiss: () -> Unit,
+    appLanguage: String = "de"
+) {
+    val strings = remember(appLanguage) { AppStrings.get(appLanguage) }
+    val palette = rememberNotebookDialogPalette()
+
+    val isAppOwned = permissionState.storageType == com.example.data.notebook.PrimaryStorageType.APP_OWNED
+    val titleText = when (strings.language) {
+        com.example.ui.i18n.AppLanguage.DE -> "Speicher-Löschberechtigung erforderlich"
+        com.example.ui.i18n.AppLanguage.EN -> "Storage Deletion Permission Required"
+        com.example.ui.i18n.AppLanguage.AR -> "إذن حذف التخزين مطلوب"
+    }
+    val messageText = when (strings.language) {
+        com.example.ui.i18n.AppLanguage.DE -> if (isAppOwned) {
+            "Das Löschen des Notizbuchs '$notebookName' erfordert Ihre ausdrückliche Bestätigung für den primären App-Speicherort (${permissionState.primaryDisplayPath})."
+        } else {
+            "Der aktive Primärordner liegt in einem externen Speicherverzeichnis (${permissionState.primaryDisplayPath}). Bitte wählen Sie diesen Ordner aus, um die Löschberechtigung zu bestätigen."
+        }
+        com.example.ui.i18n.AppLanguage.EN -> if (isAppOwned) {
+            "Deleting notebook '$notebookName' requires your explicit confirmation for the app primary storage (${permissionState.primaryDisplayPath})."
+        } else {
+            "The active primary folder is in an external storage location (${permissionState.primaryDisplayPath}). Please select this folder to confirm deletion permission."
+        }
+        com.example.ui.i18n.AppLanguage.AR -> if (isAppOwned) {
+            "يتطلب حذف دفتر الملاحظات '$notebookName' تأكيدك الصريح لموقع التخزين الأساسي (${permissionState.primaryDisplayPath})."
+        } else {
+            "يقع المجلد الأساسي النشط في موقع تخزين خارجي (${permissionState.primaryDisplayPath}). يرجى تحديد هذا المجلد لتأكيد إذن الحذف."
+        }
+    }
+    val actionButtonText = when (strings.language) {
+        com.example.ui.i18n.AppLanguage.DE -> if (isAppOwned) "Berechtigung erteilen" else "Ordner auswählen"
+        com.example.ui.i18n.AppLanguage.EN -> if (isAppOwned) "Grant Permission" else "Select Folder"
+        com.example.ui.i18n.AppLanguage.AR -> if (isAppOwned) "منح الإذن" else "تحديد المجلد"
+    }
+
+    CompositionLocalProvider(LocalLayoutDirection provides strings.language.layoutDirection) {
+        AlertDialog(
+            onDismissRequest = onDismiss,
+            title = {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.FolderSpecial,
+                        contentDescription = null,
+                        tint = palette.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        text = titleText,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = palette.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = messageText,
+                        fontSize = 13.sp,
+                        color = palette.onSurfaceVariant
+                    )
+                }
+            },
+            confirmButton = {
+                UnifiedTwoButtonBar(
+                    cancelLabel = strings.cancel,
+                    confirmLabel = actionButtonText,
+                    onCancel = onDismiss,
+                    onConfirm = {
+                        if (isAppOwned) {
+                            onConfirmAppOwned()
+                        } else {
+                            onRequestExternalSaf()
+                        }
+                    },
+                    palette = palette
+                )
+            },
+            containerColor = palette.dialogSurface,
+            shape = ControlMetrics.panel
         )
     }
 }

@@ -15,6 +15,7 @@ import com.example.ui.components.NotebookManagerDialog
 import com.example.ui.components.NotebookSwitcher
 import com.example.ui.theme.MyApplicationTheme
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -308,7 +309,8 @@ class NotebookManagerUiTest {
         // Simulate a fresh cold start with a brand-new NotebookRepository instance
         val coldStartRepo = com.example.data.notebook.NotebookRepository(context)
         val initialNotebook = coldStartRepo.getQuickInitialActiveNotebook()
-        assertEquals("A1.1", initialNotebook.name)
+        assertNotNull(initialNotebook)
+        assertEquals("A1.1", initialNotebook!!.name)
         assertEquals("Smaragd", initialNotebook.settings.themeColorId)
 
         composeTestRule.setContent {

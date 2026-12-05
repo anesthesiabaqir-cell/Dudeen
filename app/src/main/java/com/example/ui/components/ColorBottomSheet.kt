@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.theme.ControlMetrics
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.BorderStroke
@@ -124,6 +125,7 @@ fun ColorBottomSheet(
         dragHandle = null,
         modifier = modifier.testTag("color_bottom_sheet")
     ) {
+        com.example.ui.theme.FrostedWindowBackdrop()
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -339,7 +341,7 @@ fun ColorBottomSheet(
                         fontWeight = FontWeight.SemiBold,
                         color = previewTheme.tier1Primary(isPreviewDark),
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(ControlMetrics.smallShape)
                             .clickable {
                                 val nextState = !allExpanded
                                 AppThemePackage.ALL_CATEGORIES.forEach { cat ->
@@ -389,19 +391,19 @@ fun ColorBottomSheet(
             ) {
                 OutlinedButton(
                     onClick = onDismiss,
-                    shape = RoundedCornerShape(10.dp),
+                    shape = ControlMetrics.shape,
                     border = BorderStroke(1.dp, dividerColor),
                     colors = ButtonDefaults.outlinedButtonColors(contentColor = textPrimary),
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(42.dp)
+                        .height(ControlMetrics.standard)
                         .testTag("cancel_color_selection")
                 ) {
                     AutoSizingText(
                         text = strings.cancel,
-                        maxFontSize = 13.sp,
-                        minFontSize = 9.5.sp,
+                        maxFontSize = 12.sp,
+                        minFontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = textPrimary
                     )
@@ -418,7 +420,7 @@ fun ColorBottomSheet(
                         onApplyTheme(previewTheme, previewMode)
                         onDismiss()
                     },
-                    shape = RoundedCornerShape(10.dp),
+                    shape = ControlMetrics.shape,
                     colors = ButtonDefaults.buttonColors(
                         containerColor = applyBg,
                         contentColor = applyContent
@@ -426,13 +428,13 @@ fun ColorBottomSheet(
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(42.dp)
+                        .height(ControlMetrics.standard)
                         .testTag("apply_color_selection")
                 ) {
                     AutoSizingText(
                         text = strings.confirm,
-                        maxFontSize = 13.sp,
-                        minFontSize = 9.5.sp,
+                        maxFontSize = 12.sp,
+                        minFontSize = 10.sp,
                         fontWeight = FontWeight.SemiBold,
                         color = applyContent
                     )
@@ -467,9 +469,9 @@ private fun CategoryExpandableSection(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .clip(ControlMetrics.shape)
             .background(cardBg)
-            .border(if (containsSelected) 1.2.dp else 1.dp, borderColor, RoundedCornerShape(10.dp))
+            .border(if (containsSelected) 1.2.dp else 1.dp, borderColor, ControlMetrics.shape)
     ) {
         // Expandable Header Row
         Row(
@@ -574,9 +576,9 @@ private fun ColorCardItem(
 
     Row(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(ControlMetrics.shape)
             .background(itemBg)
-            .border(if (isSelected) 2.dp else 1.dp, itemBorder, RoundedCornerShape(10.dp))
+            .border(if (isSelected) 2.dp else 1.dp, itemBorder, ControlMetrics.shape)
             .clickable { onSelect() }
             .padding(horizontal = 9.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,

@@ -108,8 +108,7 @@ data class HistorySortOption(
     val isDefault: Boolean = (
         field == HistorySortField.DATE &&
         direction == SortDirection.DESCENDING &&
-        dateSortMode == DateSortMode.AUTOMATIC &&
-        genderTarget == GenderSortTarget.ALL
+        dateSortMode == DateSortMode.AUTOMATIC
     )
 }
 
@@ -679,80 +678,41 @@ object HistoryFilterHelper {
      * Builds the comparator for [HistorySortOption].
      */
     private fun buildSortComparator(sortOption: HistorySortOption): Comparator<WordHistoryEntity> {
-        val baseComparator: Comparator<WordHistoryEntity> = when (sortOption.field) {
+        val german = java.text.Collator.getInstance(Locale.GERMAN)
+        val names = Comparator<WordHistoryEntity> { a, b ->
+            german.compare(getIndexedItem(a).effectiveSortKeyLower, getIndexedItem(b).effectiveSortKeyLower)
+        }
+        fun directed(order: Comparator<WordHistoryEntity>) =
+            if (sortOption.direction == SortDirection.ASCENDING) order else order.reversed()
+        fun genderRank(item: WordHistoryEntity) = when (getIndexedItem(item).genderLower) {
+            "maskulin", "der" -> 1
+            "feminin", "die" -> 2
+            "neutrum", "das" -> 3
+            "plural", "pl" -> 4
+            else -> 5
+        }
+        val order = when (sortOption.field) {
+            HistorySortField.NAME -> directed(names)
+            HistorySortField.TYPE -> directed(compareBy { getIndexedItem(it).category.sortOrder }).then(names)
             HistorySortField.DATE -> {
-                if (sortOption.dateSortMode == DateSortMode.MANUAL && sortOption.manualDateMillis != null) {
-                    val target = sortOption.manualDateMillis
-                    compareBy<WordHistoryEntity> {
-                        safeAbsDiff(it.timestamp, target)
-                    }.thenByDescending { it.timestamp }.thenBy { it.id }
-                } else {
-                    compareBy<WordHistoryEntity> { it.timestamp }.thenBy { it.id }
-                }
-            }
-            HistorySortField.NAME -> {
-                compareBy<WordHistoryEntity> {
-                    getIndexedItem(it).effectiveSortKeyLower
-                }.thenBy {
-                    getIndexedItem(it).rawWordLower
-                }.thenBy { it.id }
+                val time = directed(compareBy { it.timestamp })
+                val target = sortOption.manualDateMillis
+                if (sortOption.dateSortMode == DateSortMode.MANUAL && target != null)
+                    compareBy<WordHistoryEntity> { safeAbsDiff(it.timestamp, target) }.then(time)
+                else time
             }
             HistorySortField.GENDER -> {
-                when (sortOption.genderTarget) {
-                    GenderSortTarget.MASKULIN -> {
-                        compareBy<WordHistoryEntity> {
-                            val g = getIndexedItem(it).genderLower
-                            if (g == "maskulin" || g == "der") 0 else 1
-                        }.thenBy {
-                            getIndexedItem(it).effectiveSortKeyLower
-                        }.thenBy { it.id }
-                    }
-                    GenderSortTarget.FEMININ -> {
-                        compareBy<WordHistoryEntity> {
-                            val g = getIndexedItem(it).genderLower
-                            if (g == "feminin" || g == "die") 0 else 1
-                        }.thenBy {
-                            getIndexedItem(it).effectiveSortKeyLower
-                        }.thenBy { it.id }
-                    }
-                    GenderSortTarget.NEUTRUM -> {
-                        compareBy<WordHistoryEntity> {
-                            val g = getIndexedItem(it).genderLower
-                            if (g == "neutrum" || g == "das") 0 else 1
-                        }.thenBy {
-                            getIndexedItem(it).effectiveSortKeyLower
-                        }.thenBy { it.id }
-                    }
-                    GenderSortTarget.ALL -> {
-                        compareBy<WordHistoryEntity> {
-                            val g = getIndexedItem(it).genderLower
-                            when {
-                                g == "maskulin" || g == "der" -> 1
-                                g == "feminin" || g == "die" -> 2
-                                g == "neutrum" || g == "das" -> 3
-                                g == "plural" || g == "pl" -> 4
-                                else -> 5
-                            }
-                        }.thenBy {
-                            getIndexedItem(it).effectiveSortKeyLower
-                        }.thenBy { it.id }
-                    }
+                val target = when (sortOption.genderTarget) {
+                    GenderSortTarget.MASKULIN -> 1
+                    GenderSortTarget.FEMININ -> 2
+                    GenderSortTarget.NEUTRUM -> 3
+                    GenderSortTarget.ALL -> 0
                 }
-            }
-            HistorySortField.TYPE -> {
-                compareBy<WordHistoryEntity> {
-                    getIndexedItem(it).category.sortOrder
-                }.thenBy {
-                    getIndexedItem(it).effectiveSortKeyLower
-                }.thenBy { it.id }
+                if (target == 0) directed(compareBy(::genderRank)).then(names)
+                else compareBy<WordHistoryEntity> { genderRank(it) != target }.then(directed(names))
             }
         }
-
-        return if (sortOption.direction == SortDirection.ASCENDING) {
-            baseComparator
-        } else {
-            baseComparator.reversed()
-        }
+        return order.thenBy { it.id }
     }
 
     /**
@@ -815,7 +775,8 @@ object HistoryFilterHelper {
             }
             .sortedWith { a, b ->
                 val rankCmp = a.second.compareTo(b.second)
-                if (rankCmp != 0) rankCmp else tieBreaker.compare(a.first, b.first)
+                if (sortOption.isDefault && rankCmp != 0) rankCmp else
+                    tieBreaker.compare(a.first, b.first)
             }
             .map { it.first }
     }

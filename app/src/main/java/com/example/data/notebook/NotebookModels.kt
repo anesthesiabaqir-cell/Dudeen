@@ -7,11 +7,12 @@ import org.json.JSONObject
  * Persisted in Documents/Deklination/Notizbücher/<NotebookFolder>/settings.json
  */
 data class NotebookSettings(
-    val notebookName: String = "Allgemein",
+    val notebookId: String = "",
+    val notebookName: String = "Deklo",
     val themeColorId: String = "Dunkelblau",
     val themeMode: String = "auto", // "auto", "light", "dark"
     val selectedProvider: String = "GEMINI",
-    val selectedModel: String = "gemini-3.8-flash",
+    val selectedModel: String = "",
     val customApiKey: String = "",
     val openRouterApiKey: String = "",
     val dailyRequestsRemaining: Int = 20,
@@ -28,6 +29,9 @@ data class NotebookSettings(
 ) {
     fun toJson(): String {
         val root = JSONObject()
+        if (notebookId.isNotBlank()) {
+            root.put("notebookId", notebookId)
+        }
         root.put("notebookName", notebookName)
         root.put("appLanguage", appLanguage)
         root.put("translationLanguage", translationLanguage)
@@ -71,6 +75,9 @@ data class NotebookSettings(
      */
     fun toExportSettingsJson(): JSONObject {
         val obj = JSONObject()
+        if (notebookId.isNotBlank()) {
+            obj.put("notebookId", notebookId)
+        }
         obj.put("themeColorId", themeColorId)
         obj.put("themeMode", themeMode)
         obj.put("appLanguage", appLanguage)
@@ -95,7 +102,7 @@ data class NotebookSettings(
          * Handles both flat export schema and nested settings.json schema.
          * Guarantees API keys and device storage URIs remain blank.
          */
-        fun parseFromExportSettingsJson(obj: JSONObject, fallbackName: String = "Allgemein"): NotebookSettings {
+        fun parseFromExportSettingsJson(obj: JSONObject, fallbackName: String = "Deklo"): NotebookSettings {
             return try {
                 if (obj.has("theme") || obj.has("ai")) {
                     // Nested format (from raw settings.json)
@@ -108,11 +115,12 @@ data class NotebookSettings(
                 } else {
                     // Flat export package format
                     NotebookSettings(
+                        notebookId = obj.optString("notebookId", obj.optString("notebook_id", "")),
                         notebookName = fallbackName,
                         themeColorId = obj.optString("themeColorId", "Schiefer"),
                         themeMode = obj.optString("themeMode", "auto"),
                         selectedProvider = obj.optString("selectedProvider", "GEMINI"),
-                        selectedModel = obj.optString("selectedModel", "gemini-3.8-flash"),
+                        selectedModel = obj.optString("selectedModel", ""),
                         customApiKey = "", // Excluded from export
                         openRouterApiKey = "", // Excluded from export
                         storageFolderUri = "", // Excluded from export
@@ -133,9 +141,10 @@ data class NotebookSettings(
             }
         }
 
-        fun fromJson(jsonString: String, fallbackName: String = "Allgemein"): NotebookSettings {
+        fun fromJson(jsonString: String, fallbackName: String = "Deklo"): NotebookSettings {
             return try {
                 val root = JSONObject(jsonString)
+                val notebookId = root.optString("notebookId", root.optString("notebook_id", ""))
                 val notebookName = root.optString("notebookName", fallbackName)
 
                 val themeObj = root.optJSONObject("theme")
@@ -147,8 +156,8 @@ data class NotebookSettings(
                 val aiObj = root.optJSONObject("ai")
                 val selectedProvider = aiObj?.optString("provider", "GEMINI")
                     ?: root.optString("selectedProvider", "GEMINI")
-                val selectedModel = aiObj?.optString("modelId", "gemini-3.8-flash")
-                    ?: root.optString("selectedModel", "gemini-3.8-flash")
+                val selectedModel = aiObj?.optString("modelId", "")
+                    ?: root.optString("selectedModel", "")
                 val customApiKey = aiObj?.optString("apiKey", "")
                     ?: root.optString("customApiKey", "")
                 val openRouterApiKey = aiObj?.optString("openRouterApiKey", "")
@@ -177,6 +186,7 @@ data class NotebookSettings(
                 val translationLanguage = root.optString("translationLanguage", "en").ifBlank { "en" }
 
                 NotebookSettings(
+                    notebookId = notebookId,
                     notebookName = notebookName,
                     themeColorId = themeColorId,
                     themeMode = themeMode,
@@ -207,11 +217,11 @@ data class NotebookSettings(
  * Representation of a Notebook (autonomous study workbook).
  */
 data class Notebook(
-    val id: String, // Directory name under Documents/Deklination/Notizbücher/
+    val id: String, // Stable internal ID (directory name under Notizbücher/)
     val name: String, // Display name
     val lastModified: Long,
     val wordCount: Int = 0,
-    val settings: NotebookSettings = NotebookSettings(notebookName = name)
+    val settings: NotebookSettings = NotebookSettings(notebookId = id, notebookName = name)
 )
 
 /**
@@ -232,7 +242,7 @@ enum class BackupNotebookSourceType {
 }
 
 /**
- * Represents a notebook snapshot discovered inside internal `System_Backups/`
+ * Represents a notebook snapshot discovered inside Deklo's app-specific shield directory
  * or a registered external Backup folder.
  */
 data class BackupNotebookEntry(
@@ -248,4 +258,133 @@ data class BackupNotebookEntry(
     val fileName: String
 )
 
+data class ExternalBackupFolderScan(
+    val folder: BackupFolder,
+    val entries: List<BackupNotebookEntry>,
+    val isReachable: Boolean,
+    val errorMessage: String? = null
+)
+
+data class BackupScanSnapshot(
+    val shieldEntries: List<BackupNotebookEntry> = emptyList(),
+    val externalFolderScans: List<ExternalBackupFolderScan> = emptyList()
+) {
+    val allEntries: List<BackupNotebookEntry>
+        get() = shieldEntries + externalFolderScans.flatMap { it.entries }
+}
+
+enum class PrimaryStorageType {
+    APP_OWNED,
+    EXTERNAL_SAF
+}
+
+data class DeletionPermissionState(
+    val isGranted: Boolean = false,
+    val storageType: PrimaryStorageType = PrimaryStorageType.APP_OWNED,
+    val primaryDisplayPath: String = "",
+    val expectedRootUriString: String? = null
+) {
+    val primaryLabel: String get() = primaryDisplayPath
+    val expectedRootUri: String? get() = expectedRootUriString
+}
+
+sealed class RenameNotebookResult {
+    data class Success(val notebook: Notebook) : RenameNotebookResult()
+    object InvalidName : RenameNotebookResult()
+    data class DuplicateNameConflict(val targetName: String) : RenameNotebookResult() {
+        val existingName: String get() = targetName
+    }
+    data class Failure(val message: String) : RenameNotebookResult() {
+        val reason: String get() = message
+    }
+}
+
+sealed class DeleteNotebookResult {
+    object Success : DeleteNotebookResult()
+    data class PermissionRequired(val state: DeletionPermissionState) : DeleteNotebookResult()
+    data class Failure(val message: String) : DeleteNotebookResult() {
+        val reason: String get() = message
+    }
+}
+
+enum class SyncTargetType {
+    MAIN_DATABASE,
+    INTERNAL_NOTEBOOKS,
+    SYSTEM_BACKUPS,
+    EXTERNAL_HISTORY,
+    EXTERNAL_PRIMARY_FOLDER,
+    EXTERNAL_BACKUP_FOLDER
+}
+
+data class SyncTargetResult(
+    val targetType: SyncTargetType,
+    val displayName: String,
+    val syncedItemCount: Int,
+    val notebookCount: Int,
+    val succeeded: Boolean,
+    val errorMessage: String? = null
+)
+
+data class FullSyncReport(
+    val isOverallSuccess: Boolean,
+    val targets: List<SyncTargetResult>,
+    val totalSynchronizedItems: Int,
+    val completedAt: Long = System.currentTimeMillis()
+)
+
+enum class SyncDiscoverySource {
+    PRIMARY_NOTEBOOKS,
+    EXTERNAL_BACKUP_FOLDER,
+    SYSTEM_BACKUP
+}
+
+data class SyncDiscoveryCandidate(
+    val uniqueKey: String,
+    val source: SyncDiscoverySource,
+    val notebookId: String,
+    val displayName: String,
+    val wordCount: Int,
+    val lastModified: Long,
+    val themeColorId: String,
+    val sourceLabel: String,
+    val sourceFolderUri: String? = null,
+    val fileName: String,
+    val absoluteFilePath: String? = null
+)
+
+data class SyncDiscoveryGroup(
+    val source: SyncDiscoverySource,
+    val sourceLabel: String,
+    val folderUri: String? = null,
+    val candidates: List<SyncDiscoveryCandidate>
+)
+
+data class SyncDiscoveryResult(
+    val groups: List<SyncDiscoveryGroup> = emptyList(),
+    val inaccessibleFolderLabels: List<String> = emptyList()
+) {
+    val hasNewDiscoveries: Boolean get() = groups.any { it.candidates.isNotEmpty() }
+    val totalCandidatesCount: Int get() = groups.sumOf { it.candidates.size }
+}
+
+enum class PrimaryNotebooksLoadState {
+    LOADING,
+    LOADED,
+    UNAVAILABLE
+}
+
+data class PrimaryNotebooksStartupSnapshot(
+    val loadState: PrimaryNotebooksLoadState,
+    val notebooks: List<Notebook>,
+    val activeNotebook: Notebook?,
+    val unavailableReason: String? = null
+)
+
+data class BulkDeleteResult(
+    val requestedCount: Int,
+    val deletedCount: Int,
+    val failedNames: List<String> = emptyList(),
+    val errorMessage: String? = null,
+    val permissionRequiredState: DeletionPermissionState? = null
+)
 

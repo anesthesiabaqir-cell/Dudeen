@@ -396,6 +396,72 @@ class ExternalHistoryStorage(private val context: Context) {
     }
 
     /**
+     * Saves history and verifies every configured destination (selected SAF folder if configured,
+     * plus local/public System_Backups/history.json) without masking SAF failures.
+     */
+    @Synchronized
+    fun saveHistoryWithVerification(items: List<WordHistoryEntity>): Pair<Boolean, String?> {
+        val jsonContent = serializeHistoryToJson(items).toString(2)
+        val hasCustomSaf = hasFolderUri()
+        if (hasCustomSaf) {
+            val folderUri = getFolderUri()
+            val safError = try {
+                val docDir = when {
+                    folderUri == null -> null
+                    folderUri.scheme == "file" -> {
+                        val path = folderUri.path
+                        if (path.isNullOrBlank()) null else DocumentFile.fromFile(File(path))
+                    }
+                    else -> DocumentFile.fromTreeUri(context, folderUri)
+                }
+                if (docDir == null || !docDir.exists() || !docDir.canWrite()) {
+                    "Ordner nicht erreichbar"
+                } else {
+                    val sysBackupDir = docDir.findFile(SYSTEM_BACKUPS_SUBFOLDER)
+                        ?: docDir.createDirectory(SYSTEM_BACKUPS_SUBFOLDER)
+                        ?: docDir
+                    val historyDoc = sysBackupDir.findFile(FILE_NAME)
+                        ?: sysBackupDir.createFile("application/json", FILE_NAME)
+                    if (historyDoc == null) {
+                        "Datei konnte nicht erstellt werden"
+                    } else {
+                        val stream = context.contentResolver.openOutputStream(historyDoc.uri, "wt")
+                        if (stream == null) {
+                            "Schreibfehler"
+                        } else {
+                            stream.bufferedWriter().use { writer ->
+                                writer.write(jsonContent)
+                                writer.flush()
+                            }
+                            val readBack = context.contentResolver.openInputStream(historyDoc.uri)
+                                ?.bufferedReader()?.use { it.readText() }
+                            if (readBack.isNullOrBlank()) {
+                                "Verifizierung fehlgeschlagen"
+                            } else {
+                                null
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                e.localizedMessage ?: "Schreibfehler"
+            }
+
+            if (safError != null) {
+                return false to safError
+            }
+        }
+
+        // Also persist direct fallback System_Backups/history.json
+        val directSaved = saveHistory(items)
+        return if (directSaved) {
+            true to null
+        } else {
+            false to "Schreibfehler"
+        }
+    }
+
+    /**
      * Appends a new item or updates an existing item in-place in the persistent history file.
      * Deduplicates by word and type (case-insensitive).
      * If the item already exists, it stays in its original position with its original timestamp
@@ -567,8 +633,14 @@ class ExternalHistoryStorage(private val context: Context) {
                 val rootObj = JSONObject(trimmed)
                 rootObj.optJSONArray("words")
                     ?: rootObj.optJSONArray("history")
-                    ?: rootObj.optJSONArray("notebooks")?.optJSONObject(0)?.let {
-                        it.optJSONArray("words") ?: it.optJSONArray("history")
+                    ?: rootObj.optJSONArray("notebooks")?.let { notebooks ->
+                        JSONArray().apply {
+                            for (index in 0 until notebooks.length()) {
+                                val notebook = notebooks.optJSONObject(index) ?: continue
+                                val entries = notebook.optJSONArray("words") ?: notebook.optJSONArray("history") ?: continue
+                                for (entry in 0 until entries.length()) put(entries.opt(entry))
+                            }
+                        }
                     }
                     ?: return result
             } else {

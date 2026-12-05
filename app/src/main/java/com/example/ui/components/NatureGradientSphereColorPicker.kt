@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.theme.ControlMetrics
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
@@ -559,7 +560,9 @@ fun NatureGradientSphereColorPicker(
     previewBodyFontFamily: String = "Arial",
     previewBodyFontColorHex: String? = null,
     previewHeaderFontFamily: String = "Arial",
-    previewHeaderFontColorHex: String? = null
+    previewHeaderFontColorHex: String? = null,
+    previewFontTarget: String? = null,
+    previewTableSeed: String = ""
 ) {
     val context = LocalContext.current
     val clipboardManager = LocalClipboardManager.current
@@ -650,15 +653,16 @@ fun NatureGradientSphereColorPicker(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        com.example.ui.theme.FrostedWindowBackdrop()
         Card(
-            shape = RoundedCornerShape(14.dp),
+            shape = ControlMetrics.panel,
             colors = CardDefaults.cardColors(containerColor = cardBg),
             border = BorderStroke(1.2.dp, borderColor),
             modifier = modifier
                 .fillMaxWidth(0.95f)
                 .widthIn(max = 520.dp)
                 .heightIn(max = maxDialogHeight)
-                .shadow(12.dp, RoundedCornerShape(14.dp))
+                .shadow(12.dp, ControlMetrics.panel)
         ) {
             Box(modifier = Modifier.fillMaxWidth()) {
                 BotanicalAtmosphereBackground(
@@ -735,7 +739,7 @@ fun NatureGradientSphereColorPicker(
                     // 2. MAIN STUDIO CONTAINER: Spectrum Wheel + Preview + Mode Controls
                     // =========================================================================
                     Surface(
-                        shape = RoundedCornerShape(18.dp),
+                        shape = ControlMetrics.panel,
                         color = containerBg,
                         border = BorderStroke(1.dp, borderColor),
                         modifier = Modifier.fillMaxWidth()
@@ -831,6 +835,197 @@ fun NatureGradientSphereColorPicker(
                             }
 
                             // =========================================================================
+                            if (isExportTableColorMode || previewFontTarget != null) {
+                                val seed = if (isExportTableColorMode) currentHex else previewTableSeed
+                                val livePalette = remember(seed, isVividTableColorMode) {
+                                    DeclensionHistoryExportHelper.resolveExportTableColorPalette(seed, isVividTableColorMode)
+                                }
+                                val t1Color = Color(DeclensionHistoryExportHelper.parseHexColor(livePalette.tier1HeaderFillHex))
+                                val t2aColor = Color(DeclensionHistoryExportHelper.parseHexColor(livePalette.tier2PrimaryBlockFillHex))
+                                val t2bColor = Color(DeclensionHistoryExportHelper.parseHexColor(livePalette.tier2SecondaryBlockFillHex))
+                                val t3Color = Color(DeclensionHistoryExportHelper.parseHexColor(livePalette.tier3MajorBorderHex))
+                                val t4Color = Color(DeclensionHistoryExportHelper.parseHexColor(livePalette.tier4InnerGridHex))
+
+                                val effectiveHeaderHex = if (previewFontTarget == "header") currentHex else previewHeaderFontColorHex
+                                    ?: CustomColorManager.getExportHeaderFontColor(context)
+                                val effectiveBodyHex = if (previewFontTarget == "body") currentHex else previewBodyFontColorHex
+                                    ?: CustomColorManager.getExportBodyFontColor(context)
+
+                                val headerPreviewTextColor = remember(effectiveHeaderHex) {
+                                    Color(DeclensionHistoryExportHelper.parseHexColor(effectiveHeaderHex))
+                                }
+                                val bodyPreviewTextColor = remember(effectiveBodyHex) {
+                                    Color(DeclensionHistoryExportHelper.parseHexColor(effectiveBodyHex))
+                                }
+                                val headerPreviewFont = remember(previewHeaderFontFamily) {
+                                    DeclensionHistoryExportHelper.getComposeFontFamily(previewHeaderFontFamily)
+                                }
+                                val bodyPreviewFont = remember(previewBodyFontFamily) {
+                                    DeclensionHistoryExportHelper.getComposeFontFamily(previewBodyFontFamily)
+                                }
+
+                                Surface(
+                                    shape = ControlMetrics.shape,
+                                    color = surfaceVariantBg,
+                                    border = BorderStroke(1.dp, borderColor),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("export_color_wheel_tier_preview")
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(10.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = strings.exportTableColorTitle,
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = textDark,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            if (isExportTableColorMode) Text(
+                                                text = strings.exportTableColorUntouchedTextHint,
+                                                fontSize = 10.sp,
+                                                fontWeight = FontWeight.Medium,
+                                                color = textMuted,
+                                                maxLines = 1
+                                            )
+                                        }
+
+                                        // Mini 4-Tier Table Preview (Header + Odd Block + Even Block) using selected Header & Body Fonts and Colors
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clip(ControlMetrics.smallShape)
+                                                .border(1.2.dp, t3Color, ControlMetrics.smallShape)
+                                        ) {
+                                            // Tier 1: Header Row Fill
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .background(t1Color)
+                                                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = "Verb (Infinitiv)",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontFamily = headerPreviewFont,
+                                                    color = headerPreviewTextColor,
+                                                    modifier = Modifier.testTag("export_preview_header_text")
+                                                )
+                                                Text(
+                                                    text = "Zeit",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontFamily = headerPreviewFont,
+                                                    color = headerPreviewTextColor
+                                                )
+                                                Text(
+                                                    text = "ich / du",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontFamily = headerPreviewFont,
+                                                    color = headerPreviewTextColor
+                                                )
+                                            }
+                                            HorizontalDivider(color = t3Color, thickness = 1.5.dp)
+                                            // Tier 2A: Primary Block (Odd Verb/Entry Group)
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .background(t2aColor)
+                                                    .padding(horizontal = 8.dp, vertical = 3.5.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = "gehen",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontFamily = bodyPreviewFont,
+                                                    color = bodyPreviewTextColor,
+                                                    modifier = Modifier.testTag("export_preview_body_text")
+                                                )
+                                                Text(
+                                                    text = "Präsens",
+                                                    fontSize = 10.sp,
+                                                    fontFamily = bodyPreviewFont,
+                                                    color = bodyPreviewTextColor
+                                                )
+                                                Text(
+                                                    text = "gehe / gehst",
+                                                    fontSize = 10.sp,
+                                                    fontFamily = bodyPreviewFont,
+                                                    color = bodyPreviewTextColor
+                                                )
+                                            }
+                                            HorizontalDivider(color = t3Color, thickness = 1.2.dp)
+                                            // Tier 2B: Secondary Block (Even Verb/Entry Group)
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .background(t2bColor)
+                                                    .padding(horizontal = 8.dp, vertical = 3.5.dp),
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(
+                                                    text = "kommen",
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontFamily = bodyPreviewFont,
+                                                    color = bodyPreviewTextColor
+                                                )
+                                                Text(
+                                                    text = "Präsens",
+                                                    fontSize = 10.sp,
+                                                    fontFamily = bodyPreviewFont,
+                                                    color = bodyPreviewTextColor
+                                                )
+                                                Text(
+                                                    text = "komme / kommst",
+                                                    fontSize = 10.sp,
+                                                    fontFamily = bodyPreviewFont,
+                                                    color = bodyPreviewTextColor
+                                                )
+                                            }
+                                            HorizontalDivider(color = t4Color, thickness = 0.8.dp)
+                                        }
+
+                                        if (onResetDefaultNeutral != null) {
+                                            OutlinedButton(
+                                                onClick = {
+                                                    onResetDefaultNeutral()
+                                                    onDismiss()
+                                                },
+                                                shape = ControlMetrics.shape,
+                                                border = BorderStroke(1.dp, borderColor),
+                                                colors = ButtonDefaults.outlinedButtonColors(contentColor = textDark),
+                                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(ControlMetrics.compact)
+                                                    .testTag("color_wheel_default_neutral_button")
+                                            ) {
+                                                Text(
+                                                    text = strings.exportTableColorDefaultNeutral,
+                                                    fontSize = 11.5.sp,
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    color = textDark
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             // 3. SYSTEM-SPECIFIC FUNCTIONAL CONTROLS (RGB / HSL / HEX / CMYK)
                             // =========================================================================
                             when (selectedModeIndex) {
@@ -900,7 +1095,7 @@ fun NatureGradientSphereColorPicker(
                     // 4. QUICK PRESETS & HARMONY SUGGESTIONS (Collapsible Dropdown with Centered Title & Uniform Swatches)
                     // ==========================================
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = ControlMetrics.shape,
                         color = surfaceVariantBg,
                         border = BorderStroke(1.dp, borderColor),
                         modifier = Modifier.fillMaxWidth()
@@ -1021,7 +1216,7 @@ fun NatureGradientSphereColorPicker(
                     // 5. SAVED COLORS (Collapsible Dropdown with Centered Title & No Count Badge)
                     // ==========================================
                     Surface(
-                        shape = RoundedCornerShape(12.dp),
+                        shape = ControlMetrics.shape,
                         color = surfaceVariantBg,
                         border = BorderStroke(1.dp, borderColor),
                         modifier = Modifier.fillMaxWidth()
@@ -1180,7 +1375,7 @@ fun NatureGradientSphereColorPicker(
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Surface(
-                                shape = RoundedCornerShape(10.dp),
+                                shape = ControlMetrics.shape,
                                 color = containerBg,
                                 border = BorderStroke(
                                     1.2.dp,
@@ -1188,7 +1383,7 @@ fun NatureGradientSphereColorPicker(
                                 ),
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(42.dp)
+                                    .height(ControlMetrics.standard)
                             ) {
                                 Row(
                                     modifier = Modifier
@@ -1250,7 +1445,7 @@ fun NatureGradientSphereColorPicker(
                                         hexInputError = true
                                     }
                                 },
-                                shape = RoundedCornerShape(10.dp),
+                                shape = ControlMetrics.shape,
                                 border = BorderStroke(1.dp, borderColor),
                                 colors = ButtonDefaults.outlinedButtonColors(
                                     containerColor = surfaceVariantBg,
@@ -1259,7 +1454,7 @@ fun NatureGradientSphereColorPicker(
                                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                 modifier = Modifier
                                     .widthIn(min = 96.dp)
-                                    .height(42.dp)
+                                    .height(ControlMetrics.standard)
                                     .testTag("add_custom_color_button")
                             ) {
                                 AutoSizingText(
@@ -1276,196 +1471,6 @@ fun NatureGradientSphereColorPicker(
                     // ==========================================
                     // 6B. EXPORT TABLE 4-TIER PREVIEW & DEFAULT NEUTRAL RESET (When in Export Table Mode)
                     // ==========================================
-                    if (isExportTableColorMode) {
-                        val livePalette = remember(currentHex, isVividTableColorMode) {
-                            DeclensionHistoryExportHelper.resolveExportTableColorPalette(currentHex, isVividTableColorMode)
-                        }
-                        val t1Color = Color(DeclensionHistoryExportHelper.parseHexColor(livePalette.tier1HeaderFillHex))
-                        val t2aColor = Color(DeclensionHistoryExportHelper.parseHexColor(livePalette.tier2PrimaryBlockFillHex))
-                        val t2bColor = Color(DeclensionHistoryExportHelper.parseHexColor(livePalette.tier2SecondaryBlockFillHex))
-                        val t3Color = Color(DeclensionHistoryExportHelper.parseHexColor(livePalette.tier3MajorBorderHex))
-                        val t4Color = Color(DeclensionHistoryExportHelper.parseHexColor(livePalette.tier4InnerGridHex))
-
-                        val effectiveHeaderHex = previewHeaderFontColorHex
-                            ?: CustomColorManager.getExportHeaderFontColor(context)
-                        val effectiveBodyHex = previewBodyFontColorHex
-                            ?: CustomColorManager.getExportBodyFontColor(context)
-
-                        val headerPreviewTextColor = remember(effectiveHeaderHex) {
-                            Color(DeclensionHistoryExportHelper.parseHexColor(effectiveHeaderHex))
-                        }
-                        val bodyPreviewTextColor = remember(effectiveBodyHex) {
-                            Color(DeclensionHistoryExportHelper.parseHexColor(effectiveBodyHex))
-                        }
-                        val headerPreviewFont = remember(previewHeaderFontFamily) {
-                            DeclensionHistoryExportHelper.getComposeFontFamily(previewHeaderFontFamily)
-                        }
-                        val bodyPreviewFont = remember(previewBodyFontFamily) {
-                            DeclensionHistoryExportHelper.getComposeFontFamily(previewBodyFontFamily)
-                        }
-
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = surfaceVariantBg,
-                            border = BorderStroke(1.dp, borderColor),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("export_color_wheel_tier_preview")
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(10.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = strings.exportTableColorTitle,
-                                        fontSize = 11.5.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        color = textDark,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = strings.exportTableColorUntouchedTextHint,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.Medium,
-                                        color = textMuted,
-                                        maxLines = 1
-                                    )
-                                }
-
-                                // Mini 4-Tier Table Preview (Header + Odd Block + Even Block) using selected Header & Body Fonts and Colors
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .border(1.2.dp, t3Color, RoundedCornerShape(6.dp))
-                                ) {
-                                    // Tier 1: Header Row Fill
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(t1Color)
-                                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = "Verb (Infinitiv)",
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = headerPreviewFont,
-                                            color = headerPreviewTextColor,
-                                            modifier = Modifier.testTag("export_preview_header_text")
-                                        )
-                                        Text(
-                                            text = "Zeit",
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = headerPreviewFont,
-                                            color = headerPreviewTextColor
-                                        )
-                                        Text(
-                                            text = "ich / du",
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = headerPreviewFont,
-                                            color = headerPreviewTextColor
-                                        )
-                                    }
-                                    HorizontalDivider(color = t3Color, thickness = 1.5.dp)
-                                    // Tier 2A: Primary Block (Odd Verb/Entry Group)
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(t2aColor)
-                                            .padding(horizontal = 8.dp, vertical = 3.5.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = "gehen",
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = bodyPreviewFont,
-                                            color = bodyPreviewTextColor,
-                                            modifier = Modifier.testTag("export_preview_body_text")
-                                        )
-                                        Text(
-                                            text = "Präsens",
-                                            fontSize = 10.sp,
-                                            fontFamily = bodyPreviewFont,
-                                            color = bodyPreviewTextColor
-                                        )
-                                        Text(
-                                            text = "gehe / gehst",
-                                            fontSize = 10.sp,
-                                            fontFamily = bodyPreviewFont,
-                                            color = bodyPreviewTextColor
-                                        )
-                                    }
-                                    HorizontalDivider(color = t3Color, thickness = 1.2.dp)
-                                    // Tier 2B: Secondary Block (Even Verb/Entry Group)
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .background(t2bColor)
-                                            .padding(horizontal = 8.dp, vertical = 3.5.dp),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(
-                                            text = "kommen",
-                                            fontSize = 10.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            fontFamily = bodyPreviewFont,
-                                            color = bodyPreviewTextColor
-                                        )
-                                        Text(
-                                            text = "Präsens",
-                                            fontSize = 10.sp,
-                                            fontFamily = bodyPreviewFont,
-                                            color = bodyPreviewTextColor
-                                        )
-                                        Text(
-                                            text = "komme / kommst",
-                                            fontSize = 10.sp,
-                                            fontFamily = bodyPreviewFont,
-                                            color = bodyPreviewTextColor
-                                        )
-                                    }
-                                    HorizontalDivider(color = t4Color, thickness = 0.8.dp)
-                                }
-
-                                if (onResetDefaultNeutral != null) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            onResetDefaultNeutral()
-                                            onDismiss()
-                                        },
-                                        shape = RoundedCornerShape(8.dp),
-                                        border = BorderStroke(1.dp, borderColor),
-                                        colors = ButtonDefaults.outlinedButtonColors(contentColor = textDark),
-                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(34.dp)
-                                            .testTag("color_wheel_default_neutral_button")
-                                    ) {
-                                        Text(
-                                            text = strings.exportTableColorDefaultNeutral,
-                                            fontSize = 11.5.sp,
-                                            fontWeight = FontWeight.SemiBold,
-                                            color = textDark
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
 
                     // ==========================================
                     // 7. BOTTOM ACTIONS: Cancel / Confirm
@@ -1479,7 +1484,7 @@ fun NatureGradientSphereColorPicker(
                     ) {
                         OutlinedButton(
                             onClick = onDismiss,
-                            shape = RoundedCornerShape(10.dp),
+                            shape = ControlMetrics.shape,
                             border = BorderStroke(1.dp, borderColor),
                             colors = ButtonDefaults.outlinedButtonColors(
                                 containerColor = Color.Transparent,
@@ -1488,13 +1493,13 @@ fun NatureGradientSphereColorPicker(
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(42.dp)
+                                .height(ControlMetrics.standard)
                                 .testTag("color_picker_cancel_button")
                         ) {
                             AutoSizingText(
                                 text = strings.cancel,
-                                maxFontSize = 13.sp,
-                                minFontSize = 9.5.sp,
+                                maxFontSize = 12.sp,
+                                minFontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = textDark
                             )
@@ -1509,7 +1514,7 @@ fun NatureGradientSphereColorPicker(
                                 }
                                 onColorChosen(finalHex)
                             },
-                            shape = RoundedCornerShape(10.dp),
+                            shape = ControlMetrics.shape,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.primary,
                                 contentColor = MaterialTheme.colorScheme.onPrimary
@@ -1517,13 +1522,13 @@ fun NatureGradientSphereColorPicker(
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(42.dp)
+                                .height(ControlMetrics.standard)
                                 .testTag("color_picker_apply_button")
                         ) {
                             AutoSizingText(
                                 text = strings.confirm,
-                                maxFontSize = 13.sp,
-                                minFontSize = 9.5.sp,
+                                maxFontSize = 12.sp,
+                                minFontSize = 10.sp,
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onPrimary
                             )
@@ -1567,7 +1572,7 @@ fun NatureGradientSphereColorPicker(
         val targetHex = colorToDelete!!
         AlertDialog(
             onDismissRequest = { colorToDelete = null },
-            shape = RoundedCornerShape(14.dp),
+            shape = ControlMetrics.dialog,
             containerColor = cardBg,
             title = {
                 Text(
@@ -1606,16 +1611,16 @@ fun NatureGradientSphereColorPicker(
                         onClick = { colorToDelete = null },
                         modifier = Modifier
                             .weight(1f)
-                            .height(42.dp),
-                        shape = RoundedCornerShape(10.dp),
+                            .height(ControlMetrics.standard),
+                        shape = ControlMetrics.shape,
                         border = BorderStroke(1.dp, borderColor),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = textDark),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                     ) {
                         AutoSizingText(
                             text = strings.cancel,
-                            maxFontSize = 13.sp,
-                            minFontSize = 9.5.sp,
+                            maxFontSize = 12.sp,
+                            minFontSize = 10.sp,
                             color = textDark,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -1628,18 +1633,18 @@ fun NatureGradientSphereColorPicker(
                         },
                         modifier = Modifier
                             .weight(1f)
-                            .height(42.dp),
+                            .height(ControlMetrics.standard),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.error,
                             contentColor = MaterialTheme.colorScheme.onError
                         ),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                        shape = RoundedCornerShape(10.dp)
+                        shape = ControlMetrics.shape
                     ) {
                         AutoSizingText(
                             text = strings.confirm,
-                            maxFontSize = 13.sp,
-                            minFontSize = 9.5.sp,
+                            maxFontSize = 12.sp,
+                            minFontSize = 10.sp,
                             color = MaterialTheme.colorScheme.onError,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -1919,7 +1924,7 @@ private fun HexControlPanel(
         )
 
         Surface(
-            shape = RoundedCornerShape(10.dp),
+            shape = ControlMetrics.shape,
             color = surfaceBg,
             border = BorderStroke(
                 1.2.dp,
@@ -1927,7 +1932,7 @@ private fun HexControlPanel(
             ),
             modifier = Modifier
                 .fillMaxWidth()
-                .height(44.dp)
+                .height(ControlMetrics.primary)
         ) {
             Row(
                 modifier = Modifier
@@ -2076,7 +2081,7 @@ private fun ColorPreviewAndModesPanel(
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         Surface(
-            shape = RoundedCornerShape(14.dp),
+            shape = ControlMetrics.panel,
             color = surfaceVariantBg,
             border = BorderStroke(1.dp, borderColor),
             modifier = Modifier.fillMaxWidth()
@@ -2102,9 +2107,9 @@ private fun ColorPreviewAndModesPanel(
                     Box(
                         modifier = Modifier
                             .size(54.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .clip(ControlMetrics.shape)
                             .background(previewColor)
-                            .border(1.2.dp, borderColor, RoundedCornerShape(12.dp))
+                            .border(1.2.dp, borderColor, ControlMetrics.shape)
                             .testTag("color_preview_swatch"),
                         contentAlignment = Alignment.Center
                     ) {
@@ -2186,12 +2191,12 @@ private fun ColorPreviewAndModesPanel(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
-                            .clip(RoundedCornerShape(8.dp))
+                            .clip(ControlMetrics.shape)
                             .background(if (isSelected) primaryAccent.copy(alpha = 0.14f) else surfaceVariantBg)
                             .border(
                                 width = if (isSelected) 1.5.dp else 1.dp,
                                 color = if (isSelected) primaryAccent else borderColor,
-                                shape = RoundedCornerShape(8.dp)
+                                shape = ControlMetrics.shape
                             )
                             .clickable { onModeSelected(index) }
                             .testTag("color_mode_$modeName"),
@@ -2238,15 +2243,16 @@ private fun SavedColorsManagementDialog(
         onDismissRequest = onDismiss,
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
+        com.example.ui.theme.FrostedWindowBackdrop()
         Card(
-            shape = RoundedCornerShape(14.dp),
+            shape = ControlMetrics.panel,
             colors = CardDefaults.cardColors(containerColor = cardBg),
             border = BorderStroke(1.2.dp, borderColor),
             modifier = Modifier
                 .fillMaxWidth(0.92f)
                 .widthIn(max = 460.dp)
                 .padding(12.dp)
-                .shadow(12.dp, RoundedCornerShape(14.dp))
+                .shadow(12.dp, ControlMetrics.panel)
         ) {
             Column(
                 modifier = Modifier
@@ -2321,7 +2327,7 @@ private fun SavedColorsManagementDialog(
                             val isSelected = hex.equals(selectedHex, ignoreCase = true)
 
                             Surface(
-                                shape = RoundedCornerShape(12.dp),
+                                shape = ControlMetrics.shape,
                                 color = containerBg,
                                 border = BorderStroke(
                                     if (isSelected) 1.8.dp else 1.dp,
@@ -2384,7 +2390,7 @@ private fun SavedColorsManagementDialog(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Surface(
-                            shape = RoundedCornerShape(10.dp),
+                            shape = ControlMetrics.shape,
                             color = containerBg,
                             border = BorderStroke(
                                 1.dp,
@@ -2392,7 +2398,7 @@ private fun SavedColorsManagementDialog(
                             ),
                             modifier = Modifier
                                 .weight(1f)
-                                .height(40.dp)
+                                .height(ControlMetrics.standard)
                         ) {
                             BasicTextField(
                                 value = newHexInput,
@@ -2426,11 +2432,11 @@ private fun SavedColorsManagementDialog(
                                     inputError = true
                                 }
                             },
-                            shape = RoundedCornerShape(10.dp),
+                            shape = ControlMetrics.shape,
                             border = BorderStroke(1.dp, borderColor),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = textDark),
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
-                            modifier = Modifier.height(40.dp)
+                            modifier = Modifier.height(ControlMetrics.standard)
                         ) {
                             AutoSizingText(
                                 text = strings.colorPickerAddButton,
@@ -2450,25 +2456,25 @@ private fun SavedColorsManagementDialog(
                 ) {
                     OutlinedButton(
                         onClick = onDismiss,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = ControlMetrics.shape,
                         border = BorderStroke(1.dp, borderColor),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = textDark),
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(42.dp)
+                            .height(ControlMetrics.standard)
                     ) {
                         AutoSizingText(
                             text = strings.cancel,
-                            maxFontSize = 13.sp,
-                            minFontSize = 9.5.sp,
+                            maxFontSize = 12.sp,
+                            minFontSize = 10.sp,
                             color = textDark,
                             fontWeight = FontWeight.SemiBold
                         )
                     }
                     Button(
                         onClick = onDismiss,
-                        shape = RoundedCornerShape(10.dp),
+                        shape = ControlMetrics.shape,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = primaryAccent,
                             contentColor = MaterialTheme.colorScheme.onPrimary
@@ -2476,12 +2482,12 @@ private fun SavedColorsManagementDialog(
                         contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .height(42.dp)
+                            .height(ControlMetrics.standard)
                     ) {
                         AutoSizingText(
                             text = strings.confirm,
-                            maxFontSize = 13.sp,
-                            minFontSize = 9.5.sp,
+                            maxFontSize = 12.sp,
+                            minFontSize = 10.sp,
                             color = MaterialTheme.colorScheme.onPrimary,
                             fontWeight = FontWeight.SemiBold
                         )

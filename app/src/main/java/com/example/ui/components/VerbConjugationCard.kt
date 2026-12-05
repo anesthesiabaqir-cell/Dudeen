@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import com.example.ui.theme.ControlMetrics
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -117,7 +118,7 @@ fun VerbConjugationResultView(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 16.dp, vertical = 6.dp),
-            shape = RoundedCornerShape(16.dp),
+            shape = ControlMetrics.panel,
             border = BorderStroke(
                 if (GeoIsBoldTheme) 1.5.dp else 1.dp,
                 if (GeoIsBoldTheme) GeoCardRibbonColor.copy(alpha = 0.55f) else GeoBorder
@@ -207,7 +208,7 @@ fun VerbConjugationResultView(
                 ) {
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(6.dp))
+                            .clip(ControlMetrics.smallShape)
                             .background(Color(0xFF2196F3))
                             .padding(horizontal = 8.dp, vertical = 3.dp)
                             .testTag("verb_auxiliary_badge")
@@ -439,23 +440,13 @@ fun VerbConjugationResultView(
                                 )
                             }
                         }
+                        CopyResultButton(meaningText, size = 30.dp, iconSize = 16.dp, testTag = "copy_ai_translation")
                     }
                 }
 
-                if (currentManualTranslation.isNotBlank()) {
-                    Spacer(modifier = Modifier.height(4.dp))
-                    ManualTranslationDisplay(
-                        manualTranslation = currentManualTranslation,
-                        isDark = isDark,
-                        fontSize = 14.sp,
-                        textColor = GeoOnSurface,
-                        testTag = "verb_manual_translation_row"
-                    )
-                }
-
-                // Manual translation input row (appears only in the search result card)
-                Spacer(modifier = Modifier.height(8.dp))
                 ManualTranslationInputRow(
+                    isDark = isDark,
+                    displayTag = "verb_manual_translation_row",
                     currentManualTranslation = currentManualTranslation,
                     onSave = onSaveManualTranslation
                 )
@@ -477,7 +468,7 @@ fun VerbConjugationResultView(
                         contentAlignment = Alignment.CenterStart
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            for (ex in verbExamples.take(3)) {
+                            for (ex in verbExamples) {
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -522,76 +513,52 @@ fun VerbConjugationResultView(
 
         Spacer(modifier = Modifier.height(6.dp))
 
-        // Tense Selector Tabs (Horizontal Scrollable Tabs)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(GeoSurfaceVariant)
-                .border(1.dp, GeoBorder, RoundedCornerShape(12.dp))
-                .padding(vertical = 3.dp)
-        ) {
-            ScrollableTabRow(
-                selectedTabIndex = selectedTenseTab.coerceIn(0, (tabTitles.size - 1).coerceAtLeast(0)),
-                containerColor = Color.Transparent,
-                edgePadding = 8.dp,
-                divider = {},
-                indicator = { tabPositions ->
-                    val safeIdx = selectedTenseTab.coerceIn(0, (tabPositions.size - 1).coerceAtLeast(0))
-                    if (tabPositions.isNotEmpty() && safeIdx < tabPositions.size) {
-                        TabRowDefaults.SecondaryIndicator(
-                            Modifier
-                                .tabIndicatorOffset(tabPositions[safeIdx])
-                                .clip(RoundedCornerShape(12.dp)),
-                            color = GeoPrimary,
-                            height = 3.dp
-                        )
-                    }
-                }
-            ) {
-                tabTitles.forEachIndexed { index, tenseName ->
-                    val isSelected = selectedTenseTab == index
-                    Tab(
-                        selected = isSelected,
-                        onClick = { selectedTenseTab = index },
-                        selectedContentColor = GeoOnPrimaryContainer,
-                        unselectedContentColor = GeoOnSurfaceVariant,
-                        text = {
-                            Text(
-                                text = tenseName,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                        },
-                        modifier = Modifier.testTag("tab_tense_${tenseName.lowercase().replace(Regex("[^a-z0-9_]"), "_")}")
-                    )
-                }
-            }
-        }
+        TableCapsules(tabTitles, selectedTenseTab, { selectedTenseTab = it },
+            tag = { "tab_tense_${tabTitles[it].lowercase().replace(Regex("[^a-z0-9_]"), "_")}" })
 
         Spacer(modifier = Modifier.height(10.dp))
 
         // Display selected tense or imperativ or all
-        val numTenses = result.tenses.size
-        val isImperativTab = selectedTenseTab == 0
-        val isAlleTab = selectedTenseTab == numTenses + 1
+        androidx.compose.animation.Crossfade(selectedTenseTab,
+            animationSpec = androidx.compose.animation.core.tween(145), label = "Table transition") { page ->
+            Column {
+                val numTenses = result.tenses.size
+                val isImperativTab = page == 0
+                val isAlleTab = page == numTenses + 1
 
-        when {
-            isAlleTab -> {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    ImperativConjugationCard(
-                        imperativ = result.imperativ,
-                        onSpeak = onSpeak,
-                        currentlySpokenText = currentlySpokenText,
-                        currentlySpokenId = currentlySpokenId
-                    )
-                    result.tenses.forEach { tense ->
+                when {
+                    isAlleTab -> {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            ImperativConjugationCard(
+                                imperativ = result.imperativ,
+                                onSpeak = onSpeak,
+                                currentlySpokenText = currentlySpokenText,
+                                currentlySpokenId = currentlySpokenId
+                            )
+                            result.tenses.forEach { tense ->
+                                TenseConjugationCard(
+                                    title = tense.tenseNameDe,
+                                    conjugation = tense,
+                                    onSpeak = onSpeak,
+                                    currentlySpokenText = currentlySpokenText,
+                                    currentlySpokenId = currentlySpokenId
+                                )
+                            }
+                        }
+                    }
+                    isImperativTab -> {
+                        ImperativConjugationCard(
+                            imperativ = result.imperativ,
+                            onSpeak = onSpeak,
+                            currentlySpokenText = currentlySpokenText,
+                            currentlySpokenId = currentlySpokenId
+                        )
+                    }
+                    page in 1..numTenses -> {
+                        val tense = result.tenses[page - 1]
                         TenseConjugationCard(
                             title = tense.tenseNameDe,
                             conjugation = tense,
@@ -601,24 +568,6 @@ fun VerbConjugationResultView(
                         )
                     }
                 }
-            }
-            isImperativTab -> {
-                ImperativConjugationCard(
-                    imperativ = result.imperativ,
-                    onSpeak = onSpeak,
-                    currentlySpokenText = currentlySpokenText,
-                    currentlySpokenId = currentlySpokenId
-                )
-            }
-            selectedTenseTab in 1..numTenses -> {
-                val tense = result.tenses[selectedTenseTab - 1]
-                TenseConjugationCard(
-                    title = tense.tenseNameDe,
-                    conjugation = tense,
-                    onSpeak = onSpeak,
-                    currentlySpokenText = currentlySpokenText,
-                    currentlySpokenId = currentlySpokenId
-                )
             }
         }
     }
@@ -646,7 +595,7 @@ fun TenseConjugationCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(16.dp),
+        shape = ControlMetrics.panel,
         border = BorderStroke(
             if (GeoIsBoldTheme) 1.5.dp else 1.dp,
             if (GeoIsBoldTheme) GeoCardRibbonColor.copy(alpha = 0.55f) else GeoBorder
@@ -837,7 +786,7 @@ fun ImperativConjugationCard(
         modifier = modifier
             .fillMaxWidth()
             .padding(horizontal = 16.dp),
-        shape = RoundedCornerShape(16.dp),
+        shape = ControlMetrics.panel,
         border = BorderStroke(
             if (GeoIsBoldTheme) 1.5.dp else 1.dp,
             if (GeoIsBoldTheme) GeoCardRibbonColor.copy(alpha = 0.55f) else GeoBorder

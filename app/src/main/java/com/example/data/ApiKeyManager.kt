@@ -30,7 +30,7 @@ enum class ModelProvider(
         id = "gemini",
         displayName = "Google Gemini",
         baseUrl = "https://generativelanguage.googleapis.com",
-        defaultModel = "gemini-3.8-flash",
+        defaultModel = "",
         defaultDailyQuota = 1500, // Free tier daily limit (1500 requests/day)
         isOpenAiCompatible = false,
         arabicName = ""
@@ -39,7 +39,7 @@ enum class ModelProvider(
         id = "openrouter",
         displayName = "OpenRouter",
         baseUrl = "https://openrouter.ai/api/v1",
-        defaultModel = "openrouter/auto",
+        defaultModel = "openrouter/free",
         defaultDailyQuota = 50,
         isOpenAiCompatible = true,
         arabicName = ""
@@ -78,6 +78,8 @@ class ApiKeyManager(
     private val prefs: SharedPreferences =
         context.getSharedPreferences("api_key_preferences", Context.MODE_PRIVATE)
 
+    init { com.example.data.remote.GeminiRetirements.restore(context) }
+
     companion object {
         private const val KEY_GEMINI_API_KEY = "user_gemini_api_key"
         private const val KEY_OPENROUTER_API_KEY = "user_openrouter_api_key"
@@ -110,7 +112,7 @@ class ApiKeyManager(
         private const val KEY_FALLBACK_STREAK_MAP = "gemini_fallback_streak_v1"
         const val FALLBACK_AUTO_PERSIST_THRESHOLD = 3
 
-        const val DEFAULT_MODEL = "gemini-3.8-flash"
+        const val DEFAULT_MODEL = ""
 
         /**
          * Derives Flash / Free-tier speed classification from model ID (`flash` or `lite`, case-insensitive).
@@ -283,76 +285,7 @@ class ApiKeyManager(
             return !ModelDescriptorParser.parse(modelId).isTextGeneration
         }
 
-        // Curated Free-Tier OpenRouter Models
-        val DEFAULT_OPENROUTER_MODELS = listOf(
-            AiModelInfo(
-                id = "openrouter/auto",
-                name = "OpenRouter Auto (Empfohlen)",
-                provider = ModelProvider.OPENROUTER,
-                tier = "Auto Router",
-                description = "Automatisches Routing zum besten verfügbaren Modell",
-                functionalDescription = "Automatisches Routing",
-                isFreeTier = true,
-                dailyQuota = 50
-            ),
-            AiModelInfo(
-                id = "openrouter/free",
-                name = "OpenRouter Free Router",
-                provider = ModelProvider.OPENROUTER,
-                tier = "Free Router",
-                description = "Automatisches Routing zu kostenlosen Endpunkten",
-                functionalDescription = "Kostenloses Routing",
-                isFreeTier = true,
-                dailyQuota = 50
-            ),
-            AiModelInfo(
-                id = "meta-llama/llama-3.3-70b-instruct:free",
-                name = "Meta: Llama 3.3 70B Instruct (Free)",
-                provider = ModelProvider.OPENROUTER,
-                tier = "70B Free",
-                description = "Leistungsstarkes Meta Open-Source-Modell",
-                functionalDescription = "Text-Konversation",
-                isFreeTier = true,
-                dailyQuota = 50
-            ),
-            AiModelInfo(
-                id = "qwen/qwen-2.5-72b-instruct:free",
-                name = "Qwen: Qwen 2.5 72B Instruct (Free)",
-                provider = ModelProvider.OPENROUTER,
-                tier = "72B Free",
-                description = "Sehr starkes mehrsprachiges Modell",
-                functionalDescription = "Text-Konversation",
-                isFreeTier = true,
-                dailyQuota = 50
-            ),
-            AiModelInfo(
-                id = "mistralai/mistral-7b-instruct:free",
-                name = "Mistral: Mistral 7B Instruct (Free)",
-                provider = ModelProvider.OPENROUTER,
-                tier = "7B Free",
-                description = "Kompaktes schnelles KI-Modell",
-                functionalDescription = "Text-Konversation",
-                isFreeTier = true,
-                dailyQuota = 50
-            ),
-            AiModelInfo(
-                id = "microsoft/phi-3-medium-128k-instruct:free",
-                name = "Microsoft: Phi-3 Medium (Free)",
-                provider = ModelProvider.OPENROUTER,
-                tier = "14B Free",
-                description = "Effizientes Microsoft Sprachmodell",
-                functionalDescription = "Text-Konversation",
-                isFreeTier = true,
-                dailyQuota = 50
-            )
-        )
-
-        fun getModelsForProvider(provider: ModelProvider): List<AiModelInfo> {
-            return when (provider) {
-                ModelProvider.GEMINI -> emptyList()
-                ModelProvider.OPENROUTER -> DEFAULT_OPENROUTER_MODELS
-            }
-        }
+        fun getModelsForProvider(provider: ModelProvider): List<AiModelInfo> = emptyList()
     }
 
     // -------------------------------------------------------------
@@ -373,21 +306,20 @@ class ApiKeyManager(
     fun getCachedGeminiModelsSnapshot(
         activeKey: String = getGeminiApiKey()
     ): CachedGeminiCatalogSnapshot {
-        val rawEnvelope = prefs.getString(KEY_CACHED_GEMINI_ENVELOPE_V3, null)
-        if (rawEnvelope.isNullOrBlank()) {
-            return CachedGeminiCatalogSnapshot(
-                models = emptyList(),
-                validModels = emptyList(),
-                fetchedAtMillis = 0L,
-                apiKeyFingerprint = "",
-                invalidatedModels = emptyMap(),
-                isCorrupt = false,
-                hasEnvelope = false,
-                isStale = true
-            )
-        }
-
         return try {
+            val rawEnvelope = prefs.getString(KEY_CACHED_GEMINI_ENVELOPE_V3, null)
+            if (rawEnvelope.isNullOrBlank()) {
+                return CachedGeminiCatalogSnapshot(
+                    models = emptyList(),
+                    validModels = emptyList(),
+                    fetchedAtMillis = 0L,
+                    apiKeyFingerprint = "",
+                    invalidatedModels = emptyMap(),
+                    isCorrupt = false,
+                    hasEnvelope = false,
+                    isStale = true
+                )
+            }
             val envelope = JSONObject(rawEnvelope)
             val schemaVersion = envelope.optInt("schemaVersion", -1)
             val modelsArray = envelope.optJSONArray("models")
@@ -767,7 +699,7 @@ class ApiKeyManager(
 
             val modelVersion = item.optString("version", "").trim()
             val isFreeOrFast = isFlashOrLiteModelId(modelId)
-            val tier = modelTierKey(modelId)
+            val tier = "Free"
             val isPro = desc.family == ModelFamily.PRO
 
             parsed[modelId] = AiModelInfo(
@@ -778,7 +710,7 @@ class ApiKeyManager(
                 description = "",
                 functionalDescription = "",
                 isPro = isPro,
-                isFreeTier = isFreeOrFast,
+                isFreeTier = true,
                 dailyQuota = if (isFreeOrFast) 1500 else 1000,
                 version = modelVersion,
                 isAlias = desc.isAlias,
@@ -850,14 +782,13 @@ class ApiKeyManager(
     // Dynamic OpenRouter Models Caching (24-Hour Cache)
     // -------------------------------------------------------------
     fun getCachedOpenRouterModels(): List<AiModelInfo> {
-        val json = prefs.getString(KEY_CACHED_OPENROUTER_MODELS_JSON, null)
-        if (json.isNullOrBlank()) {
-            return DEFAULT_OPENROUTER_MODELS
-        }
         return try {
-            parseOpenRouterModelsJson(json)
+            val json = prefs.getString(KEY_CACHED_OPENROUTER_MODELS_JSON, null)
+            if (json.isNullOrBlank()) emptyList() else parseOpenRouterModelsJson(json)
         } catch (e: Exception) {
-            DEFAULT_OPENROUTER_MODELS
+            prefs.edit().remove(KEY_CACHED_OPENROUTER_MODELS_JSON)
+                .remove(KEY_CACHED_OPENROUTER_TIMESTAMP).apply()
+            emptyList()
         }
     }
 
@@ -877,7 +808,7 @@ class ApiKeyManager(
     fun parseOpenRouterModelsJson(jsonString: String): List<AiModelInfo> {
         val result = mutableListOf<AiModelInfo>()
         val root = JSONObject(jsonString)
-        val dataArray = root.optJSONArray("data") ?: return DEFAULT_OPENROUTER_MODELS
+        val dataArray = root.optJSONArray("data") ?: return emptyList()
 
         for (i in 0 until dataArray.length()) {
             val item = dataArray.optJSONObject(i) ?: continue
@@ -886,15 +817,20 @@ class ApiKeyManager(
 
             val name = item.optString("name", id)
             val description = item.optString("description", "")
+            val architecture = item.optJSONObject("architecture")
+            val incompatible = listOf("input_modalities", "output_modalities").any { field ->
+                val modes = architecture?.optJSONArray(field)
+                modes != null && (0 until modes.length()).none { modes.optString(it) == "text" }
+            }
+            if (incompatible) continue
             val pricing = item.optJSONObject("pricing")
-            val promptPrice = pricing?.optString("prompt", "0") ?: "0"
-            val completionPrice = pricing?.optString("completion", "0") ?: "0"
-
-            val isFree = (promptPrice == "0" || promptPrice == "0.0") &&
-                    (completionPrice == "0" || completionPrice == "0.0") ||
-                    id.endsWith(":free", ignoreCase = true) ||
-                    id.equals("openrouter/auto", ignoreCase = true) ||
-                    id.equals("openrouter/free", ignoreCase = true)
+            val promptPrice = pricing?.optString("prompt")?.toDoubleOrNull()
+            val completionPrice = pricing?.optString("completion")?.toDoubleOrNull()
+            if (ModelDescriptorParser.isDeprecatedByMetadata(description, name)) continue
+            if (!item.isNull("expiration_date") || id == "openrouter/auto") continue
+            if (pricing == null || promptPrice != 0.0 || completionPrice != 0.0) continue
+            if (pricing.keys().asSequence().any { pricing.optString(it).toBigDecimalOrNull()?.signum() != 0 }) continue
+            val isFree = true
 
             val tier = if (isFree) "Free" else "Paid"
             val functionalDesc = deriveOpenRouterFunctionalDescription(item, id, isFree = isFree)
@@ -922,7 +858,7 @@ class ApiKeyManager(
                 .thenBy { it.name }
         )
 
-        return if (result.isNotEmpty()) result else DEFAULT_OPENROUTER_MODELS
+        return result.distinctBy { it.id }
     }
 
     /**
@@ -1147,7 +1083,7 @@ class ApiKeyManager(
                     repaired
                 }
             }
-            return stored.orEmpty()
+            return stored?.takeUnless(ModelDescriptorParser::isShutDownModel).orEmpty()
         }
 
         val providerModels = getModelsForActiveProvider(provider)

@@ -21,6 +21,33 @@ class ApiKeyManagerTest {
     private lateinit var context: Context
     private lateinit var apiKeyManager: ApiKeyManager
 
+    @Test
+    fun excludesScheduledModelFromCatalogAndFallback() {
+        val json = """{"models":[{"name":"models/gemini-2.5-pro","supportedGenerationMethods":["generateContent"]},
+            {"name":"models/gemini-3.8-flash","supportedGenerationMethods":["generateContent"]}]}"""
+        assertEquals(listOf("gemini-3.8-flash"), apiKeyManager.parseGeminiModelsJson(json).map { it.id })
+        assertTrue(com.example.data.remote.ModelDescriptorParser.isShutDownModel("models/gemini-2.5-flash-001"))
+    }
+
+    @Test
+    fun publishedDatesApplyToTheModelColumnOnly() {
+        val schedule = """
+            * Shutdown date
+            ---
+              * `gemini-retiring`
+              * January 3, 2026
+              * March 4, 2027
+              * `gemini-replacement`
+            ---
+              * `gemini-replacement`
+              * January 5, 2026
+              * No shutdown date announced
+              *
+        """.trimIndent()
+        assertEquals(setOf("gemini-retiring"), com.example.data.remote.GeminiRetirements.parse(schedule))
+        assertEquals(null, com.example.data.remote.GeminiRetirements.parse("<html>Error</html>"))
+    }
+
     @Before
     fun setUp() {
         context = ApplicationProvider.getApplicationContext()
@@ -59,13 +86,13 @@ class ApiKeyManagerTest {
             {
               "models": [
                 {
-                  "name": "models/gemini-2.5-flash",
+                  "name": "models/gemini-3.8-flash",
                   "displayName": "Gemini 2.5 Flash",
                   "description": "Fast and versatile model",
                   "supportedGenerationMethods": ["generateContent", "countTokens"]
                 },
                 {
-                  "name": "models/gemini-2.5-pro",
+                  "name": "models/gemini-4-hydrogen",
                   "displayName": "Gemini 2.5 Pro",
                   "description": "Complex reasoning model",
                   "supportedGenerationMethods": ["generateContent"]
@@ -83,13 +110,13 @@ class ApiKeyManagerTest {
         val parsed = apiKeyManager.parseGeminiModelsJson(sampleJson)
         // Only generateContent text models are included (embedding is filtered out)
         assertEquals(2, parsed.size)
-        assertEquals("gemini-2.5-flash", parsed[0].id)
+        assertEquals("gemini-3.8-flash", parsed[0].id)
         assertEquals("Gemini 2.5 Flash", parsed[0].name)
         assertEquals("", parsed[0].functionalDescription)
         assertTrue(parsed[0].isFreeTier)
-        assertEquals("gemini-2.5-pro", parsed[1].id)
+        assertEquals("gemini-4-hydrogen", parsed[1].id)
         assertEquals("Gemini 2.5 Pro", parsed[1].name)
-        assertFalse(parsed[1].isFreeTier)
+        assertTrue(parsed[1].isFreeTier)
     }
 
     @Test
@@ -99,7 +126,7 @@ class ApiKeyManagerTest {
         assertEquals("", apiKeyManager.getSelectedModel(ModelProvider.GEMINI))
 
         apiKeyManager.saveSelectedModel("gemini-9.0-experimental-flash", ModelProvider.GEMINI)
-        assertEquals("gemini-9.0-experimental-flash", apiKeyManager.getSelectedModel(ModelProvider.GEMINI))
+        assertEquals("", apiKeyManager.getSelectedModel(ModelProvider.GEMINI))
     }
 
     @Test
@@ -108,7 +135,7 @@ class ApiKeyManagerTest {
             {
               "models": [
                 {
-                  "name": "models/gemini-2.5-flash",
+                  "name": "models/gemini-3.8-flash",
                   "displayName": "Gemini 2.5 Flash",
                   "supportedGenerationMethods": ["generateContent"]
                 }
@@ -120,7 +147,7 @@ class ApiKeyManagerTest {
         val cached = apiKeyManager.getCachedGeminiModels()
         assertNotNull(cached)
         assertTrue(cached.isNotEmpty())
-        assertEquals("gemini-2.5-flash", cached[0].id)
+        assertEquals("gemini-3.8-flash", cached[0].id)
     }
 
     @Test
@@ -151,14 +178,13 @@ class ApiKeyManagerTest {
         """.trimIndent()
 
         val parsed = apiKeyManager.parseOpenRouterModelsJson(sampleJson)
-        assertEquals(3, parsed.size)
+        assertEquals(2, parsed.size)
         // Free models must come first and sorted alphabetically by name (Google before Meta)
         assertTrue(parsed[0].isFreeTier)
         assertTrue(parsed[1].isFreeTier)
-        assertFalse(parsed[2].isFreeTier)
         assertEquals("google/gemini-2.0-flash-exp:free", parsed[0].id)
         assertEquals("meta-llama/llama-3.3-70b-instruct:free", parsed[1].id)
-        assertEquals("anthropic/claude-3.5-sonnet", parsed[2].id)
+        assertFalse(parsed.any { it.id == "anthropic/claude-3.5-sonnet" })
     }
 
     @Test
@@ -173,7 +199,7 @@ class ApiKeyManagerTest {
                     "input_modalities": ["text", "image"],
                     "output_modalities": ["text"]
                   },
-                  "pricing": {"prompt": "0.000005", "completion": "0.000015"}
+                  "pricing": {"prompt": "0", "completion": "0"}
                 },
                 {
                   "id": "qwen/qwen-coder",
@@ -182,7 +208,7 @@ class ApiKeyManagerTest {
                     "input_modalities": ["text"],
                     "output_modalities": ["text"]
                   },
-                  "pricing": {"prompt": "0.000001", "completion": "0.000002"}
+                  "pricing": {"prompt": "0", "completion": "0"}
                 },
                 {
                   "id": "qwq/qwq-32b-preview",
@@ -200,7 +226,7 @@ class ApiKeyManagerTest {
                     "input_modalities": ["text"],
                     "output_modalities": ["text"]
                   },
-                  "pricing": {"prompt": "0.000001", "completion": "0.000001"}
+                  "pricing": {"prompt": "0", "completion": "0"}
                 },
                 {
                   "id": "baai/bge-m3",
@@ -209,7 +235,7 @@ class ApiKeyManagerTest {
                     "input_modalities": ["text"],
                     "output_modalities": ["embedding"]
                   },
-                  "pricing": {"prompt": "0.000001", "completion": "0"}
+                  "pricing": {"prompt": "0", "completion": "0"}
                 },
                 {
                   "id": "cohere/rerank-v3",
@@ -218,7 +244,7 @@ class ApiKeyManagerTest {
                     "input_modalities": ["text"],
                     "output_modalities": ["text"]
                   },
-                  "pricing": {"prompt": "0.000001", "completion": "0"}
+                  "pricing": {"prompt": "0", "completion": "0"}
                 }
               ]
             }
@@ -237,8 +263,7 @@ class ApiKeyManagerTest {
         val llama = parsed.first { it.id == "meta-llama/llama-3.1-8b-instruct" }
         assertEquals("Text-Konversation", llama.functionalDescription)
 
-        val embed = parsed.first { it.id == "baai/bge-m3" }
-        assertEquals("Texteinbettung", embed.functionalDescription)
+        assertFalse(parsed.any { it.id == "baai/bge-m3" })
 
         val rerank = parsed.first { it.id == "cohere/rerank-v3" }
         assertEquals("Ergebnis-Neuordnung", rerank.functionalDescription)

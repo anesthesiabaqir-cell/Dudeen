@@ -156,6 +156,8 @@ object ModelDescriptorParser {
      */
     fun isShutDownModel(rawModelId: String): Boolean {
         val desc = parse(rawModelId)
+        if (!GeminiRetirements.hasFreeTier(desc.normalizedId)) return true
+        if (GeminiRetirements.excludes(desc.normalizedId)) return true
         val gen = desc.generation
         val tokens = desc.normalizedId.split('-').filter { it.isNotBlank() }.toSet()
         if (tokens.contains("omni")) return true

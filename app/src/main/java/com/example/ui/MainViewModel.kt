@@ -33,7 +33,18 @@ import com.example.data.notebook.ImportedJsonResult
 import com.example.data.notebook.ImportedNotebookPackage
 import com.example.data.notebook.BackupFolder
 import com.example.data.notebook.BackupNotebookEntry
+import com.example.data.notebook.BackupNotebookSourceType
+import com.example.data.notebook.BulkDeleteResult
+import com.example.data.notebook.DeleteNotebookResult
+import com.example.data.notebook.DeletionPermissionState
+import com.example.data.notebook.ExternalBackupFolderScan
 import com.example.data.notebook.NotebookBackupManager
+import com.example.data.notebook.PrimaryNotebooksLoadState
+import com.example.data.notebook.PrimaryNotebooksStartupSnapshot
+import com.example.data.notebook.RenameNotebookResult
+import com.example.data.notebook.SyncDiscoveryCandidate
+import com.example.data.notebook.SyncDiscoveryResult
+import com.example.data.GrammarSearchOutcome
 import com.example.data.remote.GeminiDeclensionService
 import com.example.data.repository.WordRepository
 import com.example.ui.theme.AppThemePackage
@@ -53,6 +64,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -67,7 +79,10 @@ data class JsonExportTarget(
     val fileName: String,
     val jsonContent: String,
     val title: String
-)
+) {
+    var readLatest: (suspend () -> String?)? = null
+    suspend fun latest(): String? = readLatest?.let { it() } ?: if (readLatest == null) jsonContent else null
+}
 
 data class ImportSingleChoice(
     val detectedName: String,
@@ -86,7 +101,13 @@ data class ImportMultiChoice(
 data class PostImportApiKeyPrompt(
     val notebookName: String,
     val provider: String = "GEMINI",
-    val modelId: String = "gemini-3.8-flash"
+    val modelId: String = ""
+)
+
+data class PendingFirstSearchResult(
+    val query: String,
+    val outcome: GrammarSearchOutcome,
+    val manualTranslation: String = ""
 )
 
 data class MainUiState(
@@ -145,6 +166,8 @@ data class MainUiState(
     val isManageNotebooksDialogOpen: Boolean = false,
     val backupFolders: List<BackupFolder> = emptyList(),
     val backupNotebooks: List<BackupNotebookEntry> = emptyList(),
+    val externalFolderScans: List<ExternalBackupFolderScan> = emptyList(),
+    val deletionPermissionState: DeletionPermissionState = DeletionPermissionState(),
     val isLoadingBackupNotebooks: Boolean = false,
     val isBackingUp: Boolean = false,
     val activeJsonExportTarget: JsonExportTarget? = null,
@@ -158,6 +181,18 @@ data class MainUiState(
     val importMultiChoice: ImportMultiChoice? = null,
     val postImportApiKeyPrompt: PostImportApiKeyPrompt? = null,
     val currentManualTranslation: String = "",
+    val isManualSyncing: Boolean = false,
+    val syncDiscoveryResult: SyncDiscoveryResult? = null,
+    val syncStatusMessage: String? = null,
+    val primaryNotebooksLoadState: PrimaryNotebooksLoadState = PrimaryNotebooksLoadState.LOADING,
+    val primaryStorageUnavailableReason: String? = null,
+    val pendingFirstSearchResult: PendingFirstSearchResult? = null,
+    val showFirstSearchNameDialog: Boolean = false,
+    val firstSearchNameError: String? = null,
+    val renameNotebookError: String? = null,
+    val deleteNotebookError: String? = null,
+    val pendingDeletePermissionNotebookName: String? = null,
+    val manageNotebooksInitialSection: Int = 0,
     val searchQueriesPerType: Map<GrammarType, String> = mapOf(
         GrammarType.NOMEN to "",
         GrammarType.VERB to "",
@@ -201,6 +236,17 @@ class MainViewModel @JvmOverloads constructor(
         val AUTO_BACKOFF_SCHEDULE_MS = longArrayOf(10_000L, 30_000L, 60_000L)
     }
 
+    private var keyCheckJob: Job? = null
+    private var routerRefreshJob: Job? = null
+
+    private fun cancelSettingsRequests() {
+        keyCheckJob?.cancel()
+        routerRefreshJob?.cancel()
+        geminiRefreshJob?.cancel()
+        latestGeminiRefreshSeq++
+        _uiState.update { it.copy(isTestingKey = false, isRefreshingModels = false, testKeyResult = null) }
+    }
+
     private var geminiRefreshJob: Job? = null
     private var geminiRefreshInFlightKeyFp: String? = null
     private var latestGeminiRefreshSeq: Long = 0L
@@ -217,9 +263,12 @@ class MainViewModel @JvmOverloads constructor(
     val ttsSpeedRate: StateFlow<Float> = ttsManager.speechRate
 
     private var ttsSpeedSaveJob: Job? = null
+    private var backupTickerJob: Job? = null
+    private val startupLoadJob: Job
 
     fun setTtsSpeed(speed: Float) {
         ttsManager.setSpeedRate(speed)
+        themePreferences.saveTtsSpeed(speed)
         ttsSpeedSaveJob?.cancel()
         ttsSpeedSaveJob = viewModelScope.launch(Dispatchers.IO) {
             delay(350)
@@ -237,7 +286,8 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     private val initialProvider: ModelProvider = repository.getSelectedProvider()
-    private val initialActiveNotebook: Notebook = notebookRepository.getQuickInitialActiveNotebook()
+    private val initialPrimarySnapshot = notebookRepository.getQuickInitialPrimarySnapshot()
+    private val initialActiveNotebook: Notebook? = initialPrimarySnapshot.activeNotebook
 
     private val _uiState = MutableStateFlow(
         MainUiState(
@@ -246,10 +296,16 @@ class MainViewModel @JvmOverloads constructor(
             selectedModel = repository.getActiveModel(initialProvider),
             defaultModel = repository.getDefaultModel(initialProvider),
             selectedTheme = AppThemePackage.fromId(
-                initialActiveNotebook.settings.themeColorId.ifBlank { themePreferences.getSelectedTheme().id }
+                initialActiveNotebook?.settings?.themeColorId?.ifBlank { themePreferences.getSelectedTheme().id }
+                    ?: themePreferences.getSelectedTheme().id
             ),
+            allNotebooks = initialPrimarySnapshot.notebooks,
             activeNotebook = initialActiveNotebook,
-            themeMode = initialActiveNotebook.settings.themeMode.ifBlank { themePreferences.getThemeMode() },
+            backupFolders = notebookBackupManager.backupFolders.value,
+            primaryNotebooksLoadState = initialPrimarySnapshot.loadState,
+            primaryStorageUnavailableReason = initialPrimarySnapshot.unavailableReason,
+            themeMode = initialActiveNotebook?.settings?.themeMode?.ifBlank { themePreferences.getThemeMode() }
+                ?: themePreferences.getThemeMode(),
             appLanguage = themePreferences.getAppLanguage(),
             translationLanguage = themePreferences.getTranslationLanguage(),
             voiceSearchLanguage = themePreferences.getVoiceSearchLanguage()
@@ -273,8 +329,16 @@ class MainViewModel @JvmOverloads constructor(
         notebookRepository.backupManager = notebookBackupManager
 
         viewModelScope.launch {
-            notebookBackupManager.backupFolders.collect { folders ->
-                _uiState.update { it.copy(backupFolders = folders) }
+            notebookBackupManager.backupFolders.drop(1).collect { folders ->
+                val permState = withContext(Dispatchers.IO) {
+                    notebookBackupManager.getDeletionPermissionState()
+                }
+                _uiState.update {
+                    it.copy(
+                        backupFolders = folders,
+                        deletionPermissionState = permState
+                    )
+                }
                 refreshBackupNotebooks()
             }
         }
@@ -288,64 +352,77 @@ class MainViewModel @JvmOverloads constructor(
         // Pre-warm Grammar Tables in background RAM cache on app start for instant opening
         com.example.data.repository.GrammarTablesRepository.warmCache(viewModelScope)
 
-        viewModelScope.launch(Dispatchers.IO) {
+        startupLoadJob = viewModelScope.launch(Dispatchers.IO) {
             try {
-                val allNotebooks = notebookRepository.listAllNotebooks()
-                val activeNotebook = notebookRepository.getActiveNotebook()
-                val initialBackupNotebooks = runCatching {
-                    notebookBackupManager.listAllBackupNotebooks()
-                }.getOrDefault(emptyList())
-                val notebookSettings = activeNotebook.settings
+                val startupSnapshot = notebookRepository.loadPrimaryNotebooksStartupSnapshot(notebookBackupManager)
+                val allNotebooks = startupSnapshot.notebooks
+                val activeNotebook = startupSnapshot.activeNotebook
+                val backupSnapshot = runCatching {
+                    notebookBackupManager.scanBackupSnapshot()
+                }.getOrDefault(com.example.data.notebook.BackupScanSnapshot())
+                val initialPermissionState = runCatching {
+                    notebookBackupManager.getDeletionPermissionState()
+                }.getOrDefault(DeletionPermissionState())
 
-                // Apply notebook settings
-                val activeTheme = AppThemePackage.fromId(notebookSettings.themeColorId)
-                val activeThemeMode = notebookSettings.themeMode
-                ttsManager.setSpeedRate(notebookSettings.ttsSpeed)
+                val notebookSettings = activeNotebook?.settings
 
-                val provider = if (notebookSettings.selectedProvider.isNotBlank()) {
+                val activeTheme = if (notebookSettings != null) {
+                    AppThemePackage.fromId(notebookSettings.themeColorId)
+                } else {
+                    themePreferences.getSelectedTheme()
+                }
+                val activeThemeMode = notebookSettings?.themeMode?.ifBlank { themePreferences.getThemeMode() }
+                    ?: themePreferences.getThemeMode()
+                val initialTtsSpeed = notebookSettings?.ttsSpeed ?: themePreferences.getTtsSpeed()
+                ttsManager.setSpeedRate(initialTtsSpeed)
+
+                val provider = if (notebookSettings != null && notebookSettings.selectedProvider.isNotBlank()) {
                     ModelProvider.fromId(notebookSettings.selectedProvider).also {
                         repository.saveSelectedProvider(it)
                     }
                 } else {
                     repository.getSelectedProvider()
                 }
-                if (notebookSettings.customApiKey.isNotBlank() && repository.getUserEnteredGeminiKey().isBlank()) {
+                if (notebookSettings != null && notebookSettings.customApiKey.isNotBlank() && repository.getUserEnteredGeminiKey().isBlank()) {
                     repository.saveGeminiApiKey(notebookSettings.customApiKey)
                 }
-                if (notebookSettings.openRouterApiKey.isNotBlank() && repository.getOpenRouterApiKey().isBlank()) {
+                if (notebookSettings != null && notebookSettings.openRouterApiKey.isNotBlank() && repository.getOpenRouterApiKey().isBlank()) {
                     repository.saveOpenRouterApiKey(notebookSettings.openRouterApiKey)
                 }
 
-                val isConfigured = notebookSettings.customApiKey.isNotBlank() ||
-                    notebookSettings.openRouterApiKey.isNotBlank() ||
-                    repository.isApiKeyConfigured()
+                val isConfigured = repository.isApiKeyConfigured()
                 val storedActiveForProvider = repository.getActiveModel(provider)
                 val storedDefaultForProvider = repository.getDefaultModel(provider)
-                val currentModel = if (provider == ModelProvider.GEMINI) {
-                    storedActiveForProvider.ifBlank { notebookSettings.selectedModel }
+                val currentModel = if (notebookSettings == null || provider == ModelProvider.GEMINI) {
+                    storedActiveForProvider.ifBlank { notebookSettings?.selectedModel.orEmpty() }
                 } else {
                     notebookSettings.selectedModel.ifBlank { storedActiveForProvider }
                 }
-                val currentDefaultModel = if (provider == ModelProvider.GEMINI) {
-                    storedDefaultForProvider.ifBlank { notebookSettings.selectedModel }
+                val currentDefaultModel = if (notebookSettings == null || provider == ModelProvider.GEMINI) {
+                    storedDefaultForProvider.ifBlank { notebookSettings?.selectedModel.orEmpty() }
                 } else {
                     notebookSettings.selectedModel.ifBlank { storedDefaultForProvider }
                 }
-                val geminiKey = notebookSettings.customApiKey.ifBlank { repository.getUserEnteredGeminiKey() }
-                val openRouterKey = notebookSettings.openRouterApiKey.ifBlank { repository.getOpenRouterApiKey() }
+                val geminiKey = notebookSettings?.customApiKey?.ifBlank { repository.getUserEnteredGeminiKey() }
+                    ?: repository.getUserEnteredGeminiKey()
+                val openRouterKey = notebookSettings?.openRouterApiKey?.ifBlank { repository.getOpenRouterApiKey() }
+                    ?: repository.getOpenRouterApiKey()
                 val (remaining, total) = repository.getDailyUsage(provider, currentModel)
-                val folderName = if (notebookSettings.storageFolderUri.isNotBlank()) {
-                    notebookSettings.storageFolderUri
-                } else {
-                    "Standard (${activeNotebook.name})"
+                val folderName = when {
+                    notebookSettings != null && notebookSettings.storageFolderUri.isNotBlank() ->
+                        notebookSettings.storageFolderUri
+                    activeNotebook != null ->
+                        "Standard (${activeNotebook.name})"
+                    else ->
+                        "Standard (${NotebookRepository.PLACEHOLDER_NOTEBOOK_NAME})"
                 }
 
                 val currentAppLanguage = themePreferences.getAppLanguage()
-                val activeLanguage = if (currentAppLanguage.isNotBlank()) currentAppLanguage else notebookSettings.appLanguage.ifBlank { "de" }
+                val activeLanguage = currentAppLanguage.ifBlank { notebookSettings?.appLanguage?.ifBlank { "de" } ?: "de" }
                 themePreferences.saveAppLanguage(activeLanguage)
 
                 val currentTranslationLanguage = themePreferences.getTranslationLanguage()
-                val activeTranslationLanguage = if (currentTranslationLanguage.isNotBlank()) currentTranslationLanguage else notebookSettings.translationLanguage.ifBlank { "en" }
+                val activeTranslationLanguage = currentTranslationLanguage.ifBlank { notebookSettings?.translationLanguage?.ifBlank { "en" } ?: "en" }
                 themePreferences.saveTranslationLanguage(activeTranslationLanguage)
 
                 val initialGeminiSnapshot = if (provider == ModelProvider.GEMINI) {
@@ -367,7 +444,12 @@ class MainViewModel @JvmOverloads constructor(
                     current.copy(
                         allNotebooks = allNotebooks,
                         activeNotebook = activeNotebook,
-                        backupNotebooks = initialBackupNotebooks,
+                        primaryNotebooksLoadState = startupSnapshot.loadState,
+                        primaryStorageUnavailableReason = startupSnapshot.unavailableReason,
+                        backupFolders = notebookBackupManager.backupFolders.value,
+                        backupNotebooks = backupSnapshot.allEntries,
+                        externalFolderScans = backupSnapshot.externalFolderScans,
+                        deletionPermissionState = initialPermissionState,
                         themeMode = activeThemeMode,
                         appLanguage = activeLanguage,
                         translationLanguage = activeTranslationLanguage,
@@ -393,7 +475,7 @@ class MainViewModel @JvmOverloads constructor(
                 }
 
                 if (provider == ModelProvider.GEMINI && isConfigured && (
-                        initialModels.isEmpty() ||
+                        initialModels.isEmpty() || initialCatalogState is CatalogUiState.Saved ||
                             initialCatalogState is CatalogUiState.CorruptCache ||
                             initialGeminiSnapshot?.isKeyChangedFallback == true ||
                             (initialCatalogState is CatalogUiState.CachedFallback && initialCatalogState.isStale)
@@ -405,6 +487,17 @@ class MainViewModel @JvmOverloads constructor(
                 }
             } catch (e: Throwable) {
                 Log.e("MainViewModel", "Failed to load initial notebook settings", e)
+                _uiState.update { current ->
+                    val nextLoadState = if (current.primaryNotebooksLoadState == PrimaryNotebooksLoadState.LOADING) {
+                        PrimaryNotebooksLoadState.UNAVAILABLE
+                    } else {
+                        current.primaryNotebooksLoadState
+                    }
+                    current.copy(
+                        primaryNotebooksLoadState = nextLoadState,
+                        primaryStorageUnavailableReason = current.primaryStorageUnavailableReason ?: e.localizedMessage
+                    )
+                }
             } finally {
                 _uiState.update { current ->
                     if (current.isStartupSettingsLoaded) current
@@ -418,7 +511,48 @@ class MainViewModel @JvmOverloads constructor(
             try {
                 repository.syncHistoryOnStartup()
             } catch (e: Throwable) {
+                _uiState.update { it.copy(errorMessage = e.localizedMessage) }
                 Log.e("MainViewModel", "Failed to sync history on startup", e)
+            }
+        }
+    }
+
+    fun retryLoadPrimaryNotebooks() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update {
+                it.copy(
+                    primaryNotebooksLoadState = PrimaryNotebooksLoadState.LOADING,
+                    primaryStorageUnavailableReason = null
+                )
+            }
+            val snapshot = runCatching {
+                notebookRepository.loadPrimaryNotebooksStartupSnapshot(notebookBackupManager)
+            }.getOrElse { err ->
+                PrimaryNotebooksStartupSnapshot(
+                    loadState = PrimaryNotebooksLoadState.UNAVAILABLE,
+                    notebooks = _uiState.value.allNotebooks,
+                    activeNotebook = _uiState.value.activeNotebook,
+                    unavailableReason = err.localizedMessage
+                )
+            }
+            if (snapshot.loadState == PrimaryNotebooksLoadState.LOADED) {
+                if (snapshot.activeNotebook != null) {
+                    val activeHistory = notebookRepository.loadNotebookHistory(snapshot.activeNotebook.id)
+                    repository.reloadRoomWithItems(activeHistory)
+                } else {
+                    repository.reloadRoomWithItems(emptyList())
+                }
+            }
+            val backupSnapshot = runCatching { notebookBackupManager.scanBackupSnapshot() }.getOrNull()
+            _uiState.update { current ->
+                current.copy(
+                    allNotebooks = if (snapshot.loadState == PrimaryNotebooksLoadState.UNAVAILABLE) current.allNotebooks else snapshot.notebooks,
+                    activeNotebook = if (snapshot.loadState == PrimaryNotebooksLoadState.UNAVAILABLE) current.activeNotebook else snapshot.activeNotebook,
+                    primaryNotebooksLoadState = snapshot.loadState,
+                    primaryStorageUnavailableReason = snapshot.unavailableReason,
+                    backupNotebooks = backupSnapshot?.allEntries ?: current.backupNotebooks,
+                    externalFolderScans = backupSnapshot?.externalFolderScans ?: current.externalFolderScans
+                )
             }
         }
     }
@@ -562,7 +696,7 @@ class MainViewModel @JvmOverloads constructor(
                 it.copy(
                     isApiKeyDialogOpen = true,
                     generationErrorState = genError,
-                    errorMessage = strings.generationErrorMessage(genError)
+                    errorMessage = strings.apiKeyRequiredTitle(it.selectedProvider)
                 )
             }
             return
@@ -595,7 +729,15 @@ class MainViewModel @JvmOverloads constructor(
                     }
                 }
 
-                val outcome = repository.searchGrammarWithMetadata(trimmed, targetGrammarType, transLang)
+                val hasSavedActive = withContext(ioDispatcher) {
+                    notebookRepository.getActiveNotebookId().isNotBlank()
+                }
+                val outcome = repository.searchGrammarWithMetadata(
+                    word = trimmed,
+                    type = targetGrammarType,
+                    translationLang = transLang,
+                    persistToStorage = hasSavedActive
+                )
                 val grammarResult = outcome.result
                 val activeUsedModel = outcome.usedModelId
 
@@ -618,9 +760,26 @@ class MainViewModel @JvmOverloads constructor(
                     is GrammarResult.Sentence -> GrammarType.SENTENCE.displayName
                     is GrammarResult.Noun -> GrammarType.NOMEN.displayName
                 }
-                val initialManual = findExistingManualTranslation(trimmed, lookupTypeName)
+                val (notebooks, activeNotebook, initialManual) = withContext(ioDispatcher) {
+                    val list = notebookRepository.listAllNotebooks()
+                    val active = notebookRepository.getActiveNotebook()
+                    val manual = if (active != null) findExistingManualTranslation(trimmed, lookupTypeName) else ""
+                    Triple(list, active, manual)
+                }
 
-                _uiState.update { current ->
+                val shouldHoldForFirstNotebook = activeNotebook == null && !outcome.isAutoPersisted
+                val heldSearch = if (shouldHoldForFirstNotebook) {
+                    PendingFirstSearchResult(query = trimmed, outcome = outcome)
+                } else null
+
+                _uiState.update { state ->
+                    val current = state.copy(
+                        allNotebooks = notebooks,
+                        activeNotebook = activeNotebook,
+                        pendingFirstSearchResult = heldSearch,
+                        showFirstSearchNameDialog = shouldHoldForFirstNotebook,
+                        firstSearchNameError = null
+                    )
                     when (grammarResult) {
                         is GrammarResult.NomenList -> current.copy(
                             isSearching = false,
@@ -723,7 +882,7 @@ class MainViewModel @JvmOverloads constructor(
                         defaultModel = preservedDefault,
                         isDefaultModelUnavailable = defaultMissing,
                         generationErrorState = e.errorState,
-                        errorMessage = currentStrings.generationErrorMessage(e.errorState)
+                        errorMessage = currentStrings.generationErrorMessage(e.errorState, current.selectedProvider)
                     )
                 }
             } catch (e: SocketTimeoutException) {
@@ -732,7 +891,7 @@ class MainViewModel @JvmOverloads constructor(
                     current.copy(
                         isSearching = false,
                         generationErrorState = err,
-                        errorMessage = AppStrings.get(current.appLanguage).generationErrorMessage(err)
+                        errorMessage = AppStrings.get(current.appLanguage).generationErrorMessage(err, current.selectedProvider)
                     )
                 }
             } catch (e: IOException) {
@@ -741,7 +900,7 @@ class MainViewModel @JvmOverloads constructor(
                     current.copy(
                         isSearching = false,
                         generationErrorState = err,
-                        errorMessage = AppStrings.get(current.appLanguage).generationErrorMessage(err)
+                        errorMessage = AppStrings.get(current.appLanguage).generationErrorMessage(err, current.selectedProvider)
                     )
                 }
             } catch (e: Exception) {
@@ -750,7 +909,7 @@ class MainViewModel @JvmOverloads constructor(
                     current.copy(
                         isSearching = false,
                         generationErrorState = err,
-                        errorMessage = AppStrings.get(current.appLanguage).generationErrorMessage(err)
+                        errorMessage = AppStrings.get(current.appLanguage).generationErrorMessage(err, current.selectedProvider)
                     )
                 }
             } finally {
@@ -849,13 +1008,42 @@ class MainViewModel @JvmOverloads constructor(
 
     fun onDeleteHistoryItem(id: Long) {
         viewModelScope.launch {
-            repository.deleteHistoryItem(id)
+            try {
+                repository.deleteHistoryItem(id)
+                val (updatedAll, active) = withContext(ioDispatcher) {
+                    notebookRepository.listAllNotebooks() to notebookRepository.getActiveNotebook()
+                }
+                _uiState.update {
+                    it.copy(
+                        allNotebooks = updatedAll,
+                        activeNotebook = active
+                    )
+                }
+                refreshBackupNotebooks()
+            } catch (error: Exception) {
+                _uiState.update { it.copy(errorMessage = error.localizedMessage) }
+            }
         }
     }
 
     fun onClearHistory() {
+        if (_uiState.value.activeNotebook == null) return
         viewModelScope.launch {
-            repository.clearAllHistory()
+            try {
+                repository.clearAllHistory()
+                val (updatedAll, active) = withContext(ioDispatcher) {
+                    notebookRepository.listAllNotebooks() to notebookRepository.getActiveNotebook()
+                }
+                _uiState.update {
+                    it.copy(
+                        allNotebooks = updatedAll,
+                        activeNotebook = active
+                    )
+                }
+                refreshBackupNotebooks()
+            } catch (error: Exception) {
+                _uiState.update { it.copy(errorMessage = error.localizedMessage) }
+            }
         }
     }
 
@@ -866,6 +1054,7 @@ class MainViewModel @JvmOverloads constructor(
     fun getWordRepository(): WordRepository = repository
 
     fun onOpenApiKeyDialog() {
+        cancelSettingsRequests()
         val provider = repository.getSelectedProvider()
         val currentModel = repository.getActiveModel(provider)
         val defaultModel = repository.getDefaultModel(provider)
@@ -909,12 +1098,11 @@ class MainViewModel @JvmOverloads constructor(
             )
         }
 
-        if (provider == ModelProvider.GEMINI) {
-            requestGeminiModelRefresh(manual = false)
-        }
+        onModelDropdownOpened()
     }
 
     fun onCloseApiKeyDialog() {
+        cancelSettingsRequests()
         _uiState.update {
             it.copy(
                 isApiKeyDialogOpen = false,
@@ -927,6 +1115,7 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun onSelectProvider(provider: ModelProvider) {
+        cancelSettingsRequests()
         repository.clearSessionModelOverride()
         repository.saveSelectedProvider(provider)
         val modelForProvider = repository.getActiveModel(provider)
@@ -950,6 +1139,8 @@ class MainViewModel @JvmOverloads constructor(
                 isDefaultModelUnavailable = isDefaultMissing,
                 availableModels = models,
                 testKeyResult = null,
+                errorMessage = null,
+                generationErrorState = null,
                 catalogUiState = initialSync?.catalogState,
                 showSaveUnsavedKeyHint = false,
                 refreshModelsStatus = initialSync?.catalogState?.let { strings.catalogStatusMessage(it, clock.nowMillis()) },
@@ -959,7 +1150,7 @@ class MainViewModel @JvmOverloads constructor(
             )
         }
 
-        if (provider == ModelProvider.OPENROUTER && models.size <= 2) {
+        if (provider == ModelProvider.OPENROUTER) {
             onRefreshOpenRouterModels()
         } else if (provider == ModelProvider.GEMINI) {
             requestGeminiModelRefresh(manual = false)
@@ -969,7 +1160,7 @@ class MainViewModel @JvmOverloads constructor(
     fun onModelDropdownOpened() {
         if (_uiState.value.selectedProvider == ModelProvider.GEMINI) {
             requestGeminiModelRefresh(manual = false)
-        }
+        } else onRefreshOpenRouterModels()
     }
 
     fun onSelectModel(modelId: String) {
@@ -989,6 +1180,7 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun onGeminiApiKeyInputChange(input: String) {
+        cancelSettingsRequests()
         val trimmedInput = input.trim()
         val savedKey = repository.getUserEnteredGeminiKey().trim()
         val effectiveKey = trimmedInput.ifBlank { repository.getGeminiApiKey() }
@@ -1024,8 +1216,10 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun onOpenRouterApiKeyInputChange(input: String) {
+        keyCheckJob?.cancel()
         _uiState.update {
             it.copy(
+                isTestingKey = false,
                 openRouterApiKeyInput = input,
                 otherApiKeyInput = input,
                 testKeyResult = null
@@ -1045,36 +1239,39 @@ class MainViewModel @JvmOverloads constructor(
      * Dynamically fetches OpenRouter models and updates the available list
      */
     fun onRefreshOpenRouterModels() {
-        viewModelScope.launch {
-            _uiState.update {
-                it.copy(
-                    isRefreshingModels = true,
-                    refreshModelsStatus = null
-                )
-            }
-            val key = _uiState.value.openRouterApiKeyInput.ifBlank { repository.getOpenRouterApiKey() }
-            val result = repository.refreshOpenRouterModels(key)
-            if (result.isSuccess) {
-                val models = result.getOrNull().orEmpty()
-                val currentModel = _uiState.value.selectedModel
-                val updatedModel = if (models.any { it.id == currentModel }) currentModel else models.firstOrNull()?.id ?: "openrouter/free"
-                _uiState.update {
-                    it.copy(
-                        isRefreshingModels = false,
-                        availableModels = models,
-                        selectedModel = updatedModel,
-                        refreshModelsStatus = "✓ ${models.size} Modelle geladen"
-                    )
+        if (_uiState.value.selectedProvider != ModelProvider.OPENROUTER || routerRefreshJob?.isActive == true) return
+        routerRefreshJob = viewModelScope.launch {
+            _uiState.update { it.copy(isRefreshingModels = true) }
+            try {
+                val result = repository.refreshOpenRouterModels()
+                _uiState.update { current ->
+                    val strings = AppStrings.get(current.appLanguage)
+                    val models = result.getOrNull()
+                    if (models == null) {
+                        val reason = result.exceptionOrNull()?.localizedMessage.orEmpty()
+                        val label = when (current.appLanguage) {
+                            "ar" -> "تعذّر تحديث قائمة OpenRouter"
+                            "en" -> "OpenRouter list refresh failed"
+                            else -> "OpenRouter-Liste konnte nicht aktualisiert werden"
+                        }
+                        current.copy(refreshModelsStatus = "$label • $reason")
+                    } else {
+                        val selected = models.firstOrNull { it.id == current.selectedModel }?.id ?: models.firstOrNull()?.id.orEmpty()
+                        if (selected != current.selectedModel) repository.saveActiveWorkingModel(selected, ModelProvider.OPENROUTER)
+                        current.copy(availableModels = models, selectedModel = selected,
+                            refreshModelsStatus = strings.catalogStatusMessage(CatalogUiState.Fresh(models.size, clock.nowMillis())))
+                    }
                 }
-            } else {
-                val cached = repository.getAvailableModelsForProvider(ModelProvider.OPENROUTER)
-                _uiState.update {
-                    it.copy(
-                        isRefreshingModels = false,
-                        availableModels = cached,
-                        refreshModelsStatus = "Offline: Lokale Modelle geladen"
-                    )
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                _uiState.update { current ->
+                    current.copy(refreshModelsStatus = AppStrings.get(current.appLanguage)
+                        .catalogStatusMessage(CatalogUiState.ServerError()))
                 }
+            } finally {
+                if (kotlinx.coroutines.currentCoroutineContext()[Job]?.isActive == true)
+                    _uiState.update { it.copy(isRefreshingModels = false) }
             }
         }
     }
@@ -1138,26 +1335,6 @@ class MainViewModel @JvmOverloads constructor(
                 return
             }
 
-            if (!isNetworkOnline) {
-                lastAutoFailureWasOffline = true
-                val offlineSnapshot = repository.inspectInitialGeminiCatalogState(draftInput.ifEmpty { null })
-                val resolvedOfflineState = when (offlineSnapshot.catalogState) {
-                    is CatalogUiState.CorruptCache -> CatalogUiState.CorruptCache
-                    is CatalogUiState.CachedFallback -> offlineSnapshot.catalogState
-                    else -> CatalogUiState.Offline
-                }
-                _uiState.update { current ->
-                    val strings = AppStrings.get(current.appLanguage)
-                    current.copy(
-                        isRefreshingModels = false,
-                        availableModels = offlineSnapshot.models,
-                        catalogUiState = resolvedOfflineState,
-                        refreshModelsStatus = strings.catalogStatusMessage(resolvedOfflineState, now)
-                    )
-                }
-                return
-            }
-
             if (lastAutoFailureKeyFp == keyFp && consecutiveAutoFailures > 0 && now < nextAutoRetryAtMillis) {
                 return
             }
@@ -1178,7 +1355,13 @@ class MainViewModel @JvmOverloads constructor(
         geminiRefreshJob = viewModelScope.launch {
             try {
                 val syncResult = repository.refreshGeminiModelsWithState(
-                    apiKeyOverride = draftInput.ifEmpty { null }
+                    apiKeyOverride = draftInput.ifEmpty { null },
+                    onPartial = { models ->
+                        withContext(Dispatchers.Main.immediate) {
+                            if (requestSeq == latestGeminiRefreshSeq && models.isNotEmpty())
+                                _uiState.update { it.copy(availableModels = models) }
+                        }
+                    }
                 )
                 if (requestSeq != latestGeminiRefreshSeq) return@launch
 
@@ -1219,9 +1402,20 @@ class MainViewModel @JvmOverloads constructor(
                         totalDailyQuota = total
                     )
                 }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (requestSeq == latestGeminiRefreshSeq) {
+                    val state = CatalogUiState.ServerError()
+                    _uiState.update { current ->
+                        current.copy(catalogUiState = state, refreshModelsStatus =
+                            AppStrings.get(current.appLanguage).catalogStatusMessage(state))
+                    }
+                }
             } finally {
                 if (requestSeq == latestGeminiRefreshSeq) {
                     geminiRefreshInFlightKeyFp = null
+                    _uiState.update { it.copy(isRefreshingModels = false) }
                 }
             }
         }
@@ -1264,37 +1458,36 @@ class MainViewModel @JvmOverloads constructor(
         if (keyToTest.isEmpty()) {
             _uiState.update {
                 it.copy(
-                    testKeyResult = Pair(false, "Bitte ${provider.displayName}-Key eingeben")
+                    testKeyResult = Pair(false, AppStrings.get(it.appLanguage).apiKeyRequiredTitle(provider))
                 )
             }
             return
         }
 
-        viewModelScope.launch {
+        keyCheckJob?.cancel()
+        keyCheckJob = viewModelScope.launch {
             _uiState.update { it.copy(isTestingKey = true, testKeyResult = null) }
-            val result = repository.testApiKey(provider, keyToTest, _uiState.value.selectedModel)
-            val isSuccess = result.isSuccess
-            val message = if (isSuccess) {
-                result.getOrNull() ?: "✓ Schlüssel gültig"
-            } else {
-                result.exceptionOrNull()?.message ?: "Verbindung fehlgeschlagen"
-            }
-            _uiState.update {
-                it.copy(
-                    isTestingKey = false,
-                    testKeyResult = Pair(isSuccess, message)
+            try {
+                val result = repository.testApiKey(provider, keyToTest, _uiState.value.selectedModel)
+                val strings = AppStrings.get(_uiState.value.appLanguage)
+                val message = result.fold(
+                    onSuccess = { strings.testKeySuccess + " • " + provider.displayName },
+                    onFailure = { strings.testKeyFailure + " • " + (it.localizedMessage ?: "Network error") }
                 )
-            }
-            if (isSuccess) {
-                when (provider) {
-                    ModelProvider.GEMINI -> requestGeminiModelRefresh(manual = true)
-                    ModelProvider.OPENROUTER -> onRefreshOpenRouterModels()
+                _uiState.update { it.copy(testKeyResult = result.isSuccess to message) }
+                if (result.isSuccess) {
+                    if (provider == ModelProvider.GEMINI) requestGeminiModelRefresh(manual = true)
+                    else onRefreshOpenRouterModels()
                 }
+            } finally {
+                if (kotlinx.coroutines.currentCoroutineContext()[Job]?.isActive == true)
+                    _uiState.update { it.copy(isTestingKey = false) }
             }
         }
     }
 
     fun onSaveApiKey() {
+        cancelSettingsRequests()
         val geminiKey = _uiState.value.geminiApiKeyInput.trim()
         val openRouterKey = _uiState.value.openRouterApiKeyInput.trim()
         val providerNow = _uiState.value.selectedProvider
@@ -1350,6 +1543,7 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun onClearApiKey() {
+        cancelSettingsRequests()
         repository.clearSessionModelOverride()
         val provider = _uiState.value.selectedProvider
         when (provider) {
@@ -1517,9 +1711,96 @@ class MainViewModel @JvmOverloads constructor(
      *
      * Returns true if the back event was consumed/handled within the app.
      */
+    fun confirmFirstNotebookFromSearch(rawName: String) {
+        val state = _uiState.value
+        val strings = AppStrings.get(state.appLanguage)
+        val trimmed = rawName.trim()
+        if (trimmed.isBlank()) {
+            _uiState.update { it.copy(firstSearchNameError = strings.firstSearchNotebookNameEmptyError) }
+            return
+        }
+        val held = state.pendingFirstSearchResult ?: run {
+            _uiState.update { it.copy(showFirstSearchNameDialog = false, firstSearchNameError = null) }
+            return
+        }
+
+        viewModelScope.launch(ioDispatcher) {
+            var createdNotebookId: String? = null
+            try {
+                val baseSettings = NotebookSettings(
+                    themeColorId = state.selectedTheme.id,
+                    themeMode = state.themeMode,
+                    appLanguage = state.appLanguage,
+                    translationLanguage = state.translationLanguage,
+                    ttsSpeed = ttsSpeedRate.value,
+                    selectedProvider = state.selectedProvider.name,
+                    selectedModel = state.defaultModel.ifBlank { state.selectedModel },
+                    customApiKey = repository.getUserEnteredGeminiKey(),
+                    openRouterApiKey = repository.getOpenRouterApiKey()
+                )
+                val created = notebookRepository.createNotebook(
+                    name = trimmed,
+                    initialThemeColorId = state.selectedTheme.id,
+                    themeMode = state.themeMode,
+                    baseSettings = baseSettings
+                )
+                createdNotebookId = created.id
+
+                val saved = repository.persistHeldSearchResult(
+                    query = held.query,
+                    outcome = held.outcome,
+                    translationLang = state.translationLanguage,
+                    manualTranslation = held.manualTranslation
+                )
+                check(saved) { strings.firstSearchNotebookSaveFailed }
+
+                notebookBackupManager.backupSingleNotebookNow(created.id)
+                activateNotebookInternal(created.id, closeCreateDialog = false, keepCurrentResult = true)
+                _uiState.update {
+                    it.copy(
+                        pendingFirstSearchResult = null,
+                        showFirstSearchNameDialog = false,
+                        firstSearchNameError = null
+                    )
+                }
+            } catch (e: Throwable) {
+                if (createdNotebookId != null) {
+                    runCatching {
+                        java.io.File(notebookRepository.getRootDirectory(), createdNotebookId).deleteRecursively()
+                    }
+                    runCatching {
+                        val safe = com.example.util.ExportSharingManager.buildNotebookFileName(trimmed, "Notizbuch")
+                        java.io.File(notebookRepository.getNotebooksDirectory(), safe).delete()
+                    }
+                    runCatching { notebookRepository.setActiveNotebookId("") }
+                }
+                val msg = e.localizedMessage?.takeIf { it.isNotBlank() } ?: strings.firstSearchNotebookSaveFailed
+                _uiState.update { it.copy(firstSearchNameError = msg) }
+            }
+        }
+    }
+
+    fun cancelFirstNotebookFromSearch() {
+        _uiState.update {
+            it.copy(
+                pendingFirstSearchResult = null,
+                showFirstSearchNameDialog = false,
+                firstSearchNameError = null,
+                currentResult = null,
+                currentGrammarResult = null,
+                currentManualTranslation = "",
+                errorMessage = null
+            )
+        }
+    }
+
     fun handleBackPress(): Boolean {
         val state = _uiState.value
         return when {
+            state.showFirstSearchNameDialog -> {
+                cancelFirstNotebookFromSearch()
+                true
+            }
             state.isGrammarTablesOpen -> {
                 onCloseGrammarTables()
                 true
@@ -1622,7 +1903,7 @@ class MainViewModel @JvmOverloads constructor(
      * Retrieves deduplicated lists of Nouns, Verbs, and Adjectives for unified export (PDF / Excel).
      */
     fun getUnifiedHistoryForExport(): UnifiedExportData {
-        val history = historyList.value.sortedBy { it.timestamp }
+        val history = notebookRepository.loadActiveHistory().sortedBy { it.timestamp }
         val nouns = mutableListOf<WordDeclensionResult>()
         val verbs = mutableListOf<VerbConjugationResult>()
         val adjectives = mutableListOf<com.example.data.model.AdjektivResult>()
@@ -1807,11 +2088,33 @@ class MainViewModel @JvmOverloads constructor(
         }
 
         val clean = manualTranslation.trim()
-        if (targetWord == null || targetWord.equals(word, ignoreCase = true)) {
+        val displayedEntry = currResult?.takeIf { it.word.equals(word, ignoreCase = true) && it.type.displayName == type }
+        val currentState = _uiState.value
+        if (currentState.activeNotebook == null && currentState.pendingFirstSearchResult != null) {
+            _uiState.update { state ->
+                state.copy(
+                    currentManualTranslation = clean,
+                    pendingFirstSearchResult = state.pendingFirstSearchResult?.copy(manualTranslation = clean)
+                )
+            }
+            return
+        }
+
+        if (targetWord == null || displayedEntry != null) {
             _uiState.value = _uiState.value.copy(currentManualTranslation = clean)
         }
         viewModelScope.launch {
-            repository.updateManualTranslation(word, clean, type, currResult)
+            repository.updateManualTranslation(word, clean, type, displayedEntry)
+            val (updatedAll, active) = withContext(ioDispatcher) {
+                notebookRepository.listAllNotebooks() to notebookRepository.getActiveNotebook()
+            }
+            _uiState.update {
+                it.copy(
+                    allNotebooks = updatedAll,
+                    activeNotebook = active
+                )
+            }
+            refreshBackupNotebooks()
         }
     }
 
@@ -1889,19 +2192,68 @@ class MainViewModel @JvmOverloads constructor(
     // Notebooks (Notizbücher) Management
     // ==============================================================
 
-    private suspend fun activateNotebookInternal(notebookId: String, closeCreateDialog: Boolean = false) {
+    private suspend fun resetToEmptyPlaceholderState() {
         repository.clearSessionModelOverride()
+        repository.reloadRoomWithItems(emptyList())
+        repository.clearAllSearchQueries()
+        val readableAll = notebookRepository.readAllPrimaryNotebooksOrNull()
+        val updatedAll = readableAll ?: emptyList()
+        val loadState = if (readableAll == null) {
+            PrimaryNotebooksLoadState.UNAVAILABLE
+        } else {
+            PrimaryNotebooksLoadState.LOADED
+        }
+        val backupSnapshot = runCatching { notebookBackupManager.scanBackupSnapshot() }
+            .getOrDefault(com.example.data.notebook.BackupScanSnapshot())
+        val permState = runCatching { notebookBackupManager.getDeletionPermissionState() }
+            .getOrDefault(DeletionPermissionState())
+
+        _uiState.update { current ->
+            current.copy(
+                allNotebooks = updatedAll,
+                activeNotebook = null,
+                primaryNotebooksLoadState = loadState,
+                primaryStorageUnavailableReason = if (loadState == PrimaryNotebooksLoadState.UNAVAILABLE) {
+                    notebookRepository.getRootDirectoryReadOnly().absolutePath
+                } else null,
+                backupNotebooks = backupSnapshot.allEntries,
+                externalFolderScans = backupSnapshot.externalFolderScans,
+                deletionPermissionState = permState,
+                isLoadingBackupNotebooks = false,
+                pendingFirstSearchResult = null,
+                showFirstSearchNameDialog = false,
+                firstSearchNameError = null,
+                currentResult = null,
+                currentGrammarResult = null,
+                currentManualTranslation = "",
+                searchQuery = "",
+                selectedHistoryFolderName = "Standard (${NotebookRepository.PLACEHOLDER_NOTEBOOK_NAME})"
+            )
+        }
+    }
+
+    private suspend fun activateNotebookInternal(
+        notebookId: String,
+        closeCreateDialog: Boolean = false,
+        keepCurrentResult: Boolean = false
+    ) {
+        repository.clearSessionModelOverride()
+        val historyItems = notebookRepository.loadNotebookHistory(notebookId)
         notebookRepository.setActiveNotebookId(notebookId)
         val updatedAll = notebookRepository.listAllNotebooks()
         val newActive = notebookRepository.getActiveNotebook()
+        if (newActive == null) {
+            resetToEmptyPlaceholderState()
+            return
+        }
         val settings = newActive.settings
 
         // Hydrate Room with the selected notebook's history
-        val historyItems = notebookRepository.loadNotebookHistory(newActive.id)
         repository.reloadRoomWithItems(historyItems)
 
         // Update TTS speed rate
         ttsManager.setSpeedRate(settings.ttsSpeed)
+        themePreferences.saveTtsSpeed(settings.ttsSpeed)
 
         // Update theme
         val theme = AppThemePackage.fromId(settings.themeColorId)
@@ -1934,16 +2286,24 @@ class MainViewModel @JvmOverloads constructor(
             settings.openRouterApiKey.isNotBlank() ||
             repository.isApiKeyConfigured()
         val (remaining, total) = repository.getDailyUsage(provider, effectiveModel)
-        val discoveredBackups = runCatching { notebookBackupManager.listAllBackupNotebooks() }
-            .getOrElse { _uiState.value.backupNotebooks }
+        val backupSnapshot = runCatching { notebookBackupManager.scanBackupSnapshot() }
+            .getOrElse { null }
+        val permState = runCatching { notebookBackupManager.getDeletionPermissionState() }
+            .getOrDefault(_uiState.value.deletionPermissionState)
 
         _uiState.update { current ->
             current.copy(
                 allNotebooks = updatedAll,
                 activeNotebook = newActive,
-                backupNotebooks = discoveredBackups,
+                primaryNotebooksLoadState = PrimaryNotebooksLoadState.LOADED,
+                primaryStorageUnavailableReason = null,
+                backupNotebooks = backupSnapshot?.allEntries ?: current.backupNotebooks,
+                externalFolderScans = backupSnapshot?.externalFolderScans ?: current.externalFolderScans,
+                deletionPermissionState = permState,
                 isLoadingBackupNotebooks = false,
                 isCreateNotebookDialogOpen = if (closeCreateDialog) false else current.isCreateNotebookDialogOpen,
+                pendingFirstSearchResult = if (keepCurrentResult) current.pendingFirstSearchResult else null,
+                showFirstSearchNameDialog = if (keepCurrentResult) current.showFirstSearchNameDialog else false,
                 selectedTheme = theme,
                 themeMode = settings.themeMode,
                 appLanguage = effectiveLanguage,
@@ -1961,9 +2321,10 @@ class MainViewModel @JvmOverloads constructor(
                 geminiApiKeyInput = effectiveGeminiKey,
                 openRouterApiKeyInput = effectiveOpenRouterKey,
                 otherApiKeyInput = effectiveOpenRouterKey,
-                currentResult = null,
-                currentGrammarResult = null,
-                searchQuery = "",
+                currentResult = if (keepCurrentResult) current.currentResult else null,
+                currentGrammarResult = if (keepCurrentResult) current.currentGrammarResult else null,
+                currentManualTranslation = if (keepCurrentResult) current.currentManualTranslation else "",
+                searchQuery = if (keepCurrentResult) current.searchQuery else "",
                 selectedHistoryFolderName = if (settings.storageFolderUri.isNotBlank()) settings.storageFolderUri else "Standard (${newActive.name})"
             )
         }
@@ -1975,6 +2336,7 @@ class MainViewModel @JvmOverloads constructor(
             try {
                 activateNotebookInternal(notebookId)
             } catch (e: Throwable) {
+                _uiState.update { it.copy(errorMessage = e.localizedMessage) }
                 Log.e("MainViewModel", "Error selecting notebook $notebookId", e)
             }
         }
@@ -1984,7 +2346,18 @@ class MainViewModel @JvmOverloads constructor(
         cancelSearch()
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val currentSettings = _uiState.value.activeNotebook?.settings
+                val state = _uiState.value
+                val currentSettings = state.activeNotebook?.settings ?: NotebookSettings(
+                    themeColorId = themeColorId,
+                    themeMode = themeMode,
+                    appLanguage = state.appLanguage,
+                    translationLanguage = state.translationLanguage,
+                    ttsSpeed = ttsSpeedRate.value,
+                    selectedProvider = state.selectedProvider.name,
+                    selectedModel = state.defaultModel.ifBlank { state.selectedModel },
+                    customApiKey = repository.getUserEnteredGeminiKey(),
+                    openRouterApiKey = repository.getOpenRouterApiKey()
+                )
                 val notebook = notebookRepository.createNotebook(
                     name = name,
                     initialThemeColorId = themeColorId,
@@ -1994,46 +2367,277 @@ class MainViewModel @JvmOverloads constructor(
                 activateNotebookInternal(notebook.id, closeCreateDialog = true)
             } catch (e: Throwable) {
                 Log.e("MainViewModel", "Error creating notebook '$name'", e)
+                _uiState.update { it.copy(errorMessage = e.localizedMessage) }
             }
         }
     }
 
     fun renameNotebook(notebookId: String, newName: String) {
         val trimmed = newName.trim()
-        if (trimmed.isBlank()) return
+        val strings = AppStrings.get(_uiState.value.appLanguage)
+        if (trimmed.isBlank()) {
+            _uiState.update { it.copy(renameNotebookError = strings.firstSearchNotebookNameEmptyError) }
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                notebookRepository.renameNotebook(notebookId, trimmed)
-                val updatedAll = notebookRepository.listAllNotebooks()
-                val active = notebookRepository.getActiveNotebook()
-                val discoveredBackups = runCatching { notebookBackupManager.listAllBackupNotebooks() }
-                    .getOrElse { _uiState.value.backupNotebooks }
-                _uiState.update {
-                    it.copy(
-                        allNotebooks = updatedAll,
-                        activeNotebook = active,
-                        backupNotebooks = discoveredBackups
-                    )
+                when (val result = notebookRepository.renameNotebookWithResult(notebookId, trimmed)) {
+                    is RenameNotebookResult.Success -> {
+                        val updatedAll = notebookRepository.listAllNotebooks()
+                        val active = notebookRepository.getActiveNotebook()
+                        val backupSnapshot = runCatching { notebookBackupManager.scanBackupSnapshot() }.getOrNull()
+                        _uiState.update {
+                            it.copy(
+                                allNotebooks = updatedAll,
+                                activeNotebook = active,
+                                backupNotebooks = backupSnapshot?.allEntries ?: it.backupNotebooks,
+                                externalFolderScans = backupSnapshot?.externalFolderScans ?: it.externalFolderScans,
+                                renameNotebookError = null
+                            )
+                        }
+                    }
+                    is RenameNotebookResult.DuplicateNameConflict -> {
+                        _uiState.update {
+                            it.copy(renameNotebookError = strings.duplicateNotebookRenameError(result.existingName))
+                        }
+                    }
+                    is RenameNotebookResult.InvalidName -> {
+                        _uiState.update {
+                            it.copy(renameNotebookError = strings.firstSearchNotebookNameEmptyError)
+                        }
+                    }
+                    is RenameNotebookResult.Failure -> {
+                        _uiState.update {
+                            it.copy(renameNotebookError = result.reason)
+                        }
+                    }
                 }
             } catch (e: Throwable) {
                 Log.e("MainViewModel", "Error renaming notebook $notebookId to '$newName'", e)
+                _uiState.update { it.copy(renameNotebookError = e.localizedMessage ?: "Rename failed") }
             }
         }
     }
 
+    fun dismissRenameNotebookError() {
+        _uiState.update { it.copy(renameNotebookError = null) }
+    }
+
     fun deleteNotebook(notebookId: String) {
+        requestDeleteNotebook(notebookId)
+    }
+
+    fun requestDeleteNotebook(notebookId: String) {
         cancelSearch()
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                val success = notebookRepository.deleteNotebook(notebookId)
-                if (success) {
-                    val active = notebookRepository.getActiveNotebook()
-                    activateNotebookInternal(active.id)
+                val targetName = _uiState.value.allNotebooks.find { it.id == notebookId }?.name
+                    ?: notebookRepository.listAllNotebooks().find { it.id == notebookId }?.name
+                    ?: NotebookRepository.PLACEHOLDER_NOTEBOOK_NAME
+                val permState = notebookBackupManager.getDeletionPermissionState()
+                if (!permState.isGranted) {
+                    _uiState.update {
+                        it.copy(
+                            deletionPermissionState = permState,
+                            pendingDeletePermissionNotebookName = targetName
+                        )
+                    }
+                    return@launch
+                }
+
+                when (val result = notebookRepository.deleteNotebookWithVerification(notebookId)) {
+                    is DeleteNotebookResult.Success -> {
+                        val active = notebookRepository.getActiveNotebook()
+                        if (active != null) {
+                            activateNotebookInternal(active.id)
+                        } else {
+                            resetToEmptyPlaceholderState()
+                        }
+                    }
+                    is DeleteNotebookResult.PermissionRequired -> {
+                        _uiState.update {
+                            it.copy(
+                                deletionPermissionState = result.state,
+                                pendingDeletePermissionNotebookName = targetName
+                            )
+                        }
+                    }
+                    is DeleteNotebookResult.Failure -> {
+                        val strings = AppStrings.get(_uiState.value.appLanguage)
+                        _uiState.update {
+                            it.copy(deleteNotebookError = strings.deleteNotebookVerificationFailed(result.reason))
+                        }
+                    }
                 }
             } catch (e: Throwable) {
                 Log.e("MainViewModel", "Error deleting notebook $notebookId", e)
+                _uiState.update { it.copy(deleteNotebookError = e.localizedMessage) }
             }
         }
+    }
+
+    fun grantAppOwnedDeletionPermission() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val updated = notebookBackupManager.grantAppOwnedDeletionPermission()
+            _uiState.update {
+                it.copy(
+                    deletionPermissionState = updated,
+                    pendingDeletePermissionNotebookName = if (updated.isGranted) null else it.pendingDeletePermissionNotebookName
+                )
+            }
+        }
+    }
+
+    fun onExternalPrimaryPermissionTreeResult(treeUri: Uri?) {
+        if (treeUri == null) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = notebookBackupManager.grantExternalPrimaryDeletionPermission(treeUri)
+            val updated = notebookBackupManager.getDeletionPermissionState()
+            val strings = AppStrings.get(_uiState.value.appLanguage)
+            _uiState.update {
+                it.copy(
+                    deletionPermissionState = updated,
+                    pendingDeletePermissionNotebookName = if (ok && updated.isGranted) null else it.pendingDeletePermissionNotebookName,
+                    deleteNotebookError = if (!ok) strings.deletePermissionWrongFolderError else it.deleteNotebookError
+                )
+            }
+        }
+    }
+
+    fun dismissDeletePermissionRequiredDialog() {
+        _uiState.update { it.copy(pendingDeletePermissionNotebookName = null) }
+    }
+
+    fun dismissDeleteNotebookError() {
+        _uiState.update { it.copy(deleteNotebookError = null) }
+    }
+
+    fun deleteSelectedPrimaryNotebooks(
+        notebookIds: List<String>,
+        onComplete: (BulkDeleteResult) -> Unit = {}
+    ) {
+        val uniqueIds = notebookIds.distinct().filter { it.isNotBlank() }
+        if (uniqueIds.isEmpty()) {
+            onComplete(BulkDeleteResult(0, 0))
+            return
+        }
+        cancelSearch()
+        viewModelScope.launch(Dispatchers.IO) {
+            val strings = AppStrings.get(_uiState.value.appLanguage)
+            val permState = notebookBackupManager.getDeletionPermissionState()
+            if (!permState.isGranted) {
+                val firstTarget = _uiState.value.allNotebooks.find { it.id == uniqueIds.first() }?.name
+                    ?: NotebookRepository.PLACEHOLDER_NOTEBOOK_NAME
+                _uiState.update {
+                    it.copy(
+                        deletionPermissionState = permState,
+                        pendingDeletePermissionNotebookName = firstTarget
+                    )
+                }
+                withContext(Dispatchers.Main) {
+                    onComplete(
+                        BulkDeleteResult(
+                            requestedCount = uniqueIds.size,
+                            deletedCount = 0,
+                            permissionRequiredState = permState
+                        )
+                    )
+                }
+                return@launch
+            }
+
+            var deletedCount = 0
+            val failedNames = mutableListOf<String>()
+            var missingPermissionState: DeletionPermissionState? = null
+            var permissionTargetName: String? = null
+
+            for (id in uniqueIds) {
+                val nbName = _uiState.value.allNotebooks.find { it.id == id }?.name
+                    ?: notebookRepository.listAllNotebooks().find { it.id == id }?.name
+                    ?: id
+                when (val result = notebookRepository.deleteNotebookWithVerification(id)) {
+                    is DeleteNotebookResult.Success -> deletedCount++
+                    is DeleteNotebookResult.PermissionRequired -> {
+                        missingPermissionState = result.state
+                        permissionTargetName = nbName
+                        break
+                    }
+                    is DeleteNotebookResult.Failure -> failedNames.add(nbName)
+                }
+            }
+
+            val active = notebookRepository.getActiveNotebook()
+            if (active != null) {
+                activateNotebookInternal(active.id)
+            } else {
+                resetToEmptyPlaceholderState()
+            }
+
+            if (missingPermissionState != null) {
+                _uiState.update {
+                    it.copy(
+                        deletionPermissionState = missingPermissionState,
+                        pendingDeletePermissionNotebookName = permissionTargetName
+                    )
+                }
+            } else if (failedNames.isNotEmpty()) {
+                _uiState.update {
+                    it.copy(deleteNotebookError = strings.deleteNotebookVerificationFailed(failedNames.joinToString(", ")))
+                }
+            }
+
+            val bulkResult = BulkDeleteResult(
+                requestedCount = uniqueIds.size,
+                deletedCount = deletedCount,
+                failedNames = failedNames,
+                permissionRequiredState = missingPermissionState
+            )
+            withContext(Dispatchers.Main) {
+                onComplete(bulkResult)
+            }
+        }
+    }
+
+    fun deleteSelectedExternalBackups(
+        entries: List<BackupNotebookEntry>,
+        onComplete: (BulkDeleteResult) -> Unit = {}
+    ) {
+        val externalOnly = entries.filter { it.sourceType == BackupNotebookSourceType.EXTERNAL_FOLDER }
+        if (externalOnly.isEmpty()) {
+            onComplete(BulkDeleteResult(0, 0))
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = notebookBackupManager.deleteExternalBackupEntries(externalOnly)
+            val snapshot = runCatching { notebookBackupManager.scanBackupSnapshot() }.getOrNull()
+            val strings = AppStrings.get(_uiState.value.appLanguage)
+            _uiState.update { current ->
+                current.copy(
+                    backupNotebooks = snapshot?.allEntries ?: current.backupNotebooks,
+                    externalFolderScans = snapshot?.externalFolderScans ?: current.externalFolderScans,
+                    deleteNotebookError = if (result.failedNames.isNotEmpty()) {
+                        strings.deleteExternalBackupFailed(result.failedNames.joinToString(", "))
+                    } else {
+                        current.deleteNotebookError
+                    }
+                )
+            }
+            withContext(Dispatchers.Main) {
+                onComplete(result)
+            }
+        }
+    }
+
+    fun openBackupPermissionSectionInManager() {
+        _uiState.update {
+            it.copy(
+                pendingDeletePermissionNotebookName = null,
+                isManageNotebooksDialogOpen = true,
+                manageNotebooksInitialSection = 1
+            )
+        }
+        startBackupAutoRefreshTicker()
+        refreshBackupsSilentReadOnly()
     }
 
     // =========================================================================
@@ -2041,9 +2645,13 @@ class MainViewModel @JvmOverloads constructor(
     // =========================================================================
 
     fun prepareSingleNotebookExport(notebookId: String) {
-        viewModelScope.launch(Dispatchers.IO) {
+        if (notebookId.isBlank()) return
+        viewModelScope.launch(ioDispatcher) {
             val notebook = notebookRepository.listAllNotebooks().find { it.id == notebookId } ?: return@launch
-            val json = notebookRepository.exportNotebookToJsonString(notebookId)
+            val json = notebookRepository.exportNotebookToJsonString(
+                notebookId = notebookId,
+                liveRoomItems = repository.getLiveRoomHistory()
+            )
             val fileName = ExportSharingManager.buildNotebookFileName(notebook.name)
             withContext(Dispatchers.Main) {
                 _uiState.value = _uiState.value.copy(
@@ -2051,30 +2659,52 @@ class MainViewModel @JvmOverloads constructor(
                         fileName = fileName,
                         jsonContent = json,
                         title = "Notizbuch exportieren: ${notebook.name}"
-                    )
+                    ).also { target ->
+                        target.readLatest = {
+                            withContext(ioDispatcher) {
+                                notebookRepository.exportNotebookToJsonString(
+                                    notebookId = notebookId,
+                                    liveRoomItems = repository.getLiveRoomHistory()
+                                )
+                            }
+                        }
+                    }
                 )
             }
         }
     }
 
     fun prepareAllNotebooksCombinedExport() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val json = notebookRepository.exportNotebooksCombinedJsonString()
+        viewModelScope.launch(ioDispatcher) {
+            val json = notebookRepository.exportNotebooksCombinedJsonString(
+                activeLiveRoomItems = repository.getLiveRoomHistory()
+            )
             withContext(Dispatchers.Main) {
                 _uiState.value = _uiState.value.copy(
                     activeJsonExportTarget = JsonExportTarget(
                         fileName = "Alle Notizbücher.json",
                         jsonContent = json,
                         title = "Alle Notizbücher exportieren"
-                    )
+                    ).also { target ->
+                        target.readLatest = {
+                            withContext(ioDispatcher) {
+                                notebookRepository.exportNotebooksCombinedJsonString(
+                                    activeLiveRoomItems = repository.getLiveRoomHistory()
+                                )
+                            }
+                        }
+                    }
                 )
             }
         }
     }
 
     fun prepareSelectedNotebooksCombinedExport(selectedIds: List<String>) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val json = notebookRepository.exportNotebooksCombinedJsonString(selectedIds)
+        viewModelScope.launch(ioDispatcher) {
+            val json = notebookRepository.exportNotebooksCombinedJsonString(
+                notebookIds = selectedIds,
+                activeLiveRoomItems = repository.getLiveRoomHistory()
+            )
             withContext(Dispatchers.Main) {
                 _uiState.value = _uiState.value.copy(
                     isSelectNotebooksExportDialogOpen = false,
@@ -2082,7 +2712,16 @@ class MainViewModel @JvmOverloads constructor(
                         fileName = "Ausgewählte Notizbücher.json",
                         jsonContent = json,
                         title = "Ausgewählte Notizbücher exportieren"
-                    )
+                    ).also { target ->
+                        target.readLatest = {
+                            withContext(ioDispatcher) {
+                                notebookRepository.exportNotebooksCombinedJsonString(
+                                    notebookIds = selectedIds,
+                                    activeLiveRoomItems = repository.getLiveRoomHistory()
+                                )
+                            }
+                        }
+                    }
                 )
             }
         }
@@ -2103,7 +2742,7 @@ class MainViewModel @JvmOverloads constructor(
     fun executeSaveJsonToUri(uri: Uri, context: Context) {
         val target = _uiState.value.activeJsonExportTarget ?: return
         viewModelScope.launch(Dispatchers.IO) {
-            val success = ExportSharingManager.saveJsonToUri(context, uri, target.jsonContent)
+            val success = target.latest()?.let { ExportSharingManager.saveJsonToUri(context, uri, it) } == true
             withContext(Dispatchers.Main) {
                 _uiState.value = _uiState.value.copy(activeJsonExportTarget = null)
                 if (success) {
@@ -2117,13 +2756,11 @@ class MainViewModel @JvmOverloads constructor(
 
     fun shareActiveJsonExport(context: Context) {
         val target = _uiState.value.activeJsonExportTarget ?: return
-        ExportSharingManager.shareJsonContent(
-            context = context,
-            fileName = target.fileName,
-            jsonContent = target.jsonContent,
-            title = target.title
-        )
-        _uiState.value = _uiState.value.copy(activeJsonExportTarget = null)
+        viewModelScope.launch {
+            val content = withContext(Dispatchers.IO) { target.latest() } ?: return@launch
+            ExportSharingManager.shareJsonContent(context, target.fileName, content, target.title)
+            _uiState.value = _uiState.value.copy(activeJsonExportTarget = null)
+        }
     }
 
     fun setPendingTreeExport(notebookIds: List<String>?) {
@@ -2131,8 +2768,13 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun executeTreeExport(folderUri: Uri, context: Context, notebookIds: List<String> = emptyList()) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val count = notebookRepository.exportNotebooksToTreeUri(context, folderUri, notebookIds)
+        viewModelScope.launch(ioDispatcher) {
+            val count = notebookRepository.exportNotebooksToTreeUri(
+                context = context,
+                treeUri = folderUri,
+                notebookIds = notebookIds,
+                activeLiveRoomItems = repository.getLiveRoomHistory()
+            )
             withContext(Dispatchers.Main) {
                 _uiState.value = _uiState.value.copy(
                     pendingTreeExportNotebookIds = null,
@@ -2150,15 +2792,20 @@ class MainViewModel @JvmOverloads constructor(
     fun addBackupFolder(uri: Uri) {
         viewModelScope.launch(Dispatchers.IO) {
             val added = notebookBackupManager.addFolder(uri)
+            val permState = notebookBackupManager.getDeletionPermissionState()
+            _uiState.update {
+                it.copy(deletionPermissionState = permState)
+            }
             if (added.isPrimary) {
+                val startupSnapshot = notebookRepository.loadPrimaryNotebooksStartupSnapshot(notebookBackupManager)
                 val primaryHistory = notebookRepository.loadActiveHistory()
                 repository.reloadRoomWithItems(primaryHistory)
-                val updatedAll = notebookRepository.listAllNotebooks()
-                val active = notebookRepository.getActiveNotebook()
                 _uiState.update {
                     it.copy(
-                        allNotebooks = updatedAll,
-                        activeNotebook = active
+                        allNotebooks = startupSnapshot.notebooks,
+                        activeNotebook = startupSnapshot.activeNotebook,
+                        primaryNotebooksLoadState = startupSnapshot.loadState,
+                        primaryStorageUnavailableReason = startupSnapshot.unavailableReason
                     )
                 }
             }
@@ -2169,15 +2816,17 @@ class MainViewModel @JvmOverloads constructor(
     fun setPrimaryBackupFolder(uriString: String) {
         viewModelScope.launch(Dispatchers.IO) {
             notebookBackupManager.setPrimaryFolder(uriString)
-            // Reload history from the newly promoted Primary source of truth (Fresh Baseline Rule)
+            val permState = notebookBackupManager.getDeletionPermissionState()
+            val startupSnapshot = notebookRepository.loadPrimaryNotebooksStartupSnapshot(notebookBackupManager)
             val primaryHistory = notebookRepository.loadActiveHistory()
             repository.reloadRoomWithItems(primaryHistory)
-            val updatedAll = notebookRepository.listAllNotebooks()
-            val active = notebookRepository.getActiveNotebook()
             _uiState.update {
                 it.copy(
-                    allNotebooks = updatedAll,
-                    activeNotebook = active
+                    allNotebooks = startupSnapshot.notebooks,
+                    activeNotebook = startupSnapshot.activeNotebook,
+                    primaryNotebooksLoadState = startupSnapshot.loadState,
+                    primaryStorageUnavailableReason = startupSnapshot.unavailableReason,
+                    deletionPermissionState = permState
                 )
             }
             refreshBackupNotebooks()
@@ -2187,14 +2836,17 @@ class MainViewModel @JvmOverloads constructor(
     fun removeBackupFolder(uriString: String) {
         viewModelScope.launch(Dispatchers.IO) {
             notebookBackupManager.removeFolder(uriString)
+            val permState = notebookBackupManager.getDeletionPermissionState()
             val primaryHistory = notebookRepository.loadActiveHistory()
             repository.reloadRoomWithItems(primaryHistory)
-            val updatedAll = notebookRepository.listAllNotebooks()
-            val active = notebookRepository.getActiveNotebook()
+            val updatedAll = notebookRepository.readAllPrimaryNotebooksOrNull()
+            val active = if (updatedAll != null) notebookRepository.getActiveNotebook() else _uiState.value.activeNotebook
             _uiState.update {
                 it.copy(
-                    allNotebooks = updatedAll,
-                    activeNotebook = active
+                    allNotebooks = updatedAll ?: it.allNotebooks,
+                    activeNotebook = active,
+                    primaryNotebooksLoadState = if (updatedAll == null) PrimaryNotebooksLoadState.UNAVAILABLE else PrimaryNotebooksLoadState.LOADED,
+                    deletionPermissionState = permState
                 )
             }
             refreshBackupNotebooks()
@@ -2206,10 +2858,12 @@ class MainViewModel @JvmOverloads constructor(
             val result = notebookBackupManager.backupAllNotebooks()
             refreshBackupNotebooks()
             withContext(Dispatchers.Main) {
-                if (result.totalFolders == 0) {
-                    onResult?.invoke(false, "Keine Backup-Ordner registriert")
+                if (result.totalWritten < 0) {
+                    onResult?.invoke(false, "Interne Speicherung fehlgeschlagen")
+                } else if (result.totalFolders == 0) {
+                    onResult?.invoke(true, "Reserve gesichert")
                 } else if (result.successfulFolders == result.totalFolders) {
-                    onResult?.invoke(true, "${result.totalWritten} Notizbücher in ${result.successfulFolders} Ordner(n) gesichert")
+                    onResult?.invoke(true, "${result.totalWritten} fehlende Backups in ${result.successfulFolders} Ordner(n) ergänzt")
                 } else {
                     onResult?.invoke(false, "${result.successfulFolders}/${result.totalFolders} Ordner erfolgreich gesichert")
                 }
@@ -2217,22 +2871,196 @@ class MainViewModel @JvmOverloads constructor(
         }
     }
 
+    fun runManualFullSync() {
+        runSyncDiscoveryScan()
+    }
+
+    /**
+     * Strictly read-only Sync in Notebook Settings:
+     * Scans Primary, External Backup folders, and System-Backup (Shield),
+     * refreshes tabs from what exists on disk while preserving unreachable folder caches,
+     * and presents newly discovered files in the grouped confirmation dialog.
+     */
+    fun runSyncDiscoveryScan() {
+        if (_uiState.value.isManualSyncing) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isManualSyncing = true, syncStatusMessage = null) }
+            try {
+                val (snapshot, discovery, permState) = withContext(ioDispatcher) {
+                    val snap = notebookBackupManager.scanBackupSnapshot()
+                    val disc = notebookBackupManager.scanSyncDiscoveryCandidates()
+                    val perm = notebookBackupManager.getDeletionPermissionState()
+                    TripleSync(
+                        snapshot = snap,
+                        discovery = disc,
+                        permState = perm
+                    )
+                }
+                val strings = AppStrings.get(_uiState.value.appLanguage)
+                val statusMsg = when {
+                    !discovery.hasNewDiscoveries && discovery.inaccessibleFolderLabels.isNotEmpty() ->
+                        "${strings.syncNothingNewMessage} • ${strings.syncUnavailableFoldersNote(discovery.inaccessibleFolderLabels.joinToString(", "))}"
+                    !discovery.hasNewDiscoveries -> strings.syncNothingNewMessage
+                    discovery.inaccessibleFolderLabels.isNotEmpty() ->
+                        strings.syncUnavailableFoldersNote(discovery.inaccessibleFolderLabels.joinToString(", "))
+                    else -> null
+                }
+                val primaryOrNull = withContext(ioDispatcher) { notebookRepository.readAllPrimaryNotebooksOrNull() }
+                val active = withContext(ioDispatcher) {
+                    if (primaryOrNull != null) notebookRepository.getActiveNotebook() else _uiState.value.activeNotebook
+                }
+                _uiState.update {
+                    it.copy(
+                        isManualSyncing = false,
+                        allNotebooks = primaryOrNull ?: it.allNotebooks,
+                        activeNotebook = active,
+                        primaryNotebooksLoadState = if (primaryOrNull == null) {
+                            PrimaryNotebooksLoadState.UNAVAILABLE
+                        } else {
+                            PrimaryNotebooksLoadState.LOADED
+                        },
+                        backupNotebooks = snapshot.allEntries,
+                        externalFolderScans = snapshot.externalFolderScans,
+                        deletionPermissionState = permState,
+                        syncDiscoveryResult = if (discovery.hasNewDiscoveries) discovery else null,
+                        syncStatusMessage = statusMsg
+                    )
+                }
+            } catch (e: Exception) {
+                if (e is CancellationException) throw e
+                Log.w("MainViewModel", "Read-only discovery scan failed: ${e.message}")
+                _uiState.update {
+                    it.copy(
+                        isManualSyncing = false,
+                        syncStatusMessage = e.localizedMessage
+                    )
+                }
+            }
+        }
+    }
+
+    fun confirmSyncDiscovery(selected: List<SyncDiscoveryCandidate>) {
+        viewModelScope.launch(ioDispatcher) {
+            val wasEmpty = _uiState.value.activeNotebook == null
+            val confirmed = notebookBackupManager.confirmSyncDiscoverySelection(selected)
+            val all = notebookRepository.readAllPrimaryNotebooksOrNull()
+            val active = if (all != null) notebookRepository.getActiveNotebook() else _uiState.value.activeNotebook
+            if (wasEmpty && active != null) {
+                val activeHistory = notebookRepository.loadNotebookHistory(active.id)
+                repository.reloadRoomWithItems(activeHistory)
+            }
+            val snapshot = notebookBackupManager.scanBackupSnapshot()
+            val permState = notebookBackupManager.getDeletionPermissionState()
+            val strings = AppStrings.get(_uiState.value.appLanguage)
+            _uiState.update {
+                it.copy(
+                    syncDiscoveryResult = null,
+                    allNotebooks = all ?: it.allNotebooks,
+                    activeNotebook = active,
+                    primaryNotebooksLoadState = if (all == null) {
+                        PrimaryNotebooksLoadState.UNAVAILABLE
+                    } else {
+                        PrimaryNotebooksLoadState.LOADED
+                    },
+                    backupNotebooks = snapshot.allEntries,
+                    externalFolderScans = snapshot.externalFolderScans,
+                    deletionPermissionState = permState,
+                    syncStatusMessage = if (confirmed > 0) strings.syncDiscoveryConfirmedCount(confirmed) else null
+                )
+            }
+        }
+    }
+
+    fun dismissSyncDiscovery() {
+        _uiState.update { it.copy(syncDiscoveryResult = null) }
+    }
+
+    fun clearSyncStatusMessage() {
+        _uiState.update { it.copy(syncStatusMessage = null) }
+    }
+
     fun refreshBackupNotebooks() {
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(isLoadingBackupNotebooks = true) }
             try {
-                val updatedPrimary = notebookRepository.listAllNotebooks()
-                val discovered = notebookBackupManager.listAllBackupNotebooks()
+                startupLoadJob.join()
+                val updatedPrimary = notebookRepository.readAllPrimaryNotebooksOrNull()
+                val snapshot = notebookBackupManager.scanBackupSnapshot()
+                val permState = notebookBackupManager.getDeletionPermissionState()
+                val primaryExt = notebookBackupManager.backupFolders.value.find { it.isPrimary }
+                val primaryExtUnavailable = primaryExt != null && !notebookBackupManager.isFolderReachableReadOnly(primaryExt, requireWrite = true)
+                val primaryUnavailable = updatedPrimary == null || (updatedPrimary.isEmpty() && primaryExtUnavailable)
+                val resolvedActive = when {
+                    primaryUnavailable -> _uiState.value.activeNotebook
+                    updatedPrimary.isNullOrEmpty() -> null
+                    else -> notebookRepository.getActiveNotebook()
+                }
                 _uiState.update {
                     it.copy(
-                        allNotebooks = updatedPrimary,
-                        backupNotebooks = discovered,
+                        allNotebooks = if (primaryUnavailable) it.allNotebooks else updatedPrimary.orEmpty(),
+                        activeNotebook = resolvedActive,
+                        primaryNotebooksLoadState = if (primaryUnavailable) PrimaryNotebooksLoadState.UNAVAILABLE else PrimaryNotebooksLoadState.LOADED,
+                        backupNotebooks = snapshot.allEntries,
+                        externalFolderScans = snapshot.externalFolderScans,
+                        deletionPermissionState = permState,
                         isLoadingBackupNotebooks = false
                     )
                 }
             } catch (e: Exception) {
                 Log.w("MainViewModel", "Error refreshing backup notebooks: ${e.message}")
                 _uiState.update { it.copy(isLoadingBackupNotebooks = false) }
+            }
+        }
+    }
+
+    /**
+     * Silent read-only background check of Reserve & Backup storage + live folder/deletion permissions.
+     */
+    fun refreshBackupsSilentReadOnly() {
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                startupLoadJob.join()
+                val updatedPrimary = notebookRepository.readAllPrimaryNotebooksOrNull()
+                val snapshot = notebookBackupManager.scanBackupSnapshot()
+                val permState = notebookBackupManager.getDeletionPermissionState()
+                val primaryExt = notebookBackupManager.backupFolders.value.find { it.isPrimary }
+                val primaryExtUnavailable = primaryExt != null && !notebookBackupManager.isFolderReachableReadOnly(primaryExt, requireWrite = true)
+                val primaryUnavailable = updatedPrimary == null || (updatedPrimary.isEmpty() && primaryExtUnavailable)
+                val resolvedActive = when {
+                    primaryUnavailable -> _uiState.value.activeNotebook
+                    updatedPrimary.isNullOrEmpty() -> null
+                    else -> notebookRepository.getActiveNotebook()
+                }
+                _uiState.update {
+                    it.copy(
+                        allNotebooks = if (primaryUnavailable) it.allNotebooks else updatedPrimary.orEmpty(),
+                        activeNotebook = resolvedActive,
+                        primaryNotebooksLoadState = if (primaryUnavailable) PrimaryNotebooksLoadState.UNAVAILABLE else PrimaryNotebooksLoadState.LOADED,
+                        backupNotebooks = snapshot.allEntries,
+                        externalFolderScans = snapshot.externalFolderScans,
+                        deletionPermissionState = permState
+                    )
+                }
+            } catch (e: Exception) {
+                Log.w("MainViewModel", "Error in silent backup refresh: ${e.message}")
+            }
+        }
+    }
+
+    fun onAppResumed() {
+        refreshBackupsSilentReadOnly()
+    }
+
+    private fun startBackupAutoRefreshTicker() {
+        backupTickerJob?.cancel()
+        backupTickerJob = viewModelScope.launch {
+            while (true) {
+                delay(30_000L)
+                if (_uiState.value.isManageNotebooksDialogOpen) {
+                    refreshBackupsSilentReadOnly()
+                } else {
+                    break
+                }
             }
         }
     }
@@ -2245,7 +3073,8 @@ class MainViewModel @JvmOverloads constructor(
                 val promoted = notebookRepository.promoteBackupSnapshot(
                     displayName = entry.displayName,
                     words = snapshotWords,
-                    importedSettings = snapshotSettings
+                    importedSettings = snapshotSettings,
+                    sourceNotebookId = entry.notebookId
                 )
                 val activeHistory = notebookRepository.loadNotebookHistoryLocalOnly(promoted.id)
                 repository.reloadRoomWithItems(activeHistory)
@@ -2309,8 +3138,11 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun prepareBackupNotebookExport(entry: BackupNotebookEntry) {
-        viewModelScope.launch(Dispatchers.IO) {
-            val rawJson = notebookBackupManager.readBackupNotebookRawJson(entry) ?: return@launch
+        viewModelScope.launch(ioDispatcher) {
+            val rawJson = notebookBackupManager.exportLatestBackupNotebook(
+                entry = entry,
+                liveRoomItems = repository.getLiveRoomHistory()
+            ) ?: return@launch
             val exportName = ExportSharingManager.buildNotebookFileName(entry.displayName)
             withContext(Dispatchers.Main) {
                 _uiState.update {
@@ -2319,7 +3151,16 @@ class MainViewModel @JvmOverloads constructor(
                             fileName = exportName,
                             jsonContent = rawJson,
                             title = "Notizbuch exportieren: ${entry.displayName}"
-                        )
+                        ).also { target ->
+                            target.readLatest = {
+                                withContext(ioDispatcher) {
+                                    notebookBackupManager.exportLatestBackupNotebook(
+                                        entry = entry,
+                                        liveRoomItems = repository.getLiveRoomHistory()
+                                    )
+                                }
+                            }
+                        }
                     )
                 }
             }
@@ -2327,18 +3168,25 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun deleteBackupNotebook(entry: BackupNotebookEntry) {
+        if (entry.sourceType == BackupNotebookSourceType.SYSTEM_BACKUP) return
         viewModelScope.launch(Dispatchers.IO) {
             try {
-                notebookBackupManager.deleteBackupNotebookEntry(entry)
-                val discovered = notebookBackupManager.listAllBackupNotebooks()
+                val deleted = notebookBackupManager.deleteBackupNotebookEntry(entry)
+                val snapshot = runCatching { notebookBackupManager.scanBackupSnapshot() }.getOrNull()
+                val strings = AppStrings.get(_uiState.value.appLanguage)
                 _uiState.update {
                     it.copy(
-                        backupNotebooks = discovered,
-                        isLoadingBackupNotebooks = false
+                        backupNotebooks = snapshot?.allEntries ?: it.backupNotebooks,
+                        externalFolderScans = snapshot?.externalFolderScans ?: it.externalFolderScans,
+                        deleteNotebookError = if (!deleted) {
+                            strings.deleteExternalBackupFailed(entry.displayName)
+                        } else {
+                            it.deleteNotebookError
+                        }
                     )
                 }
             } catch (e: Exception) {
-                Log.e("MainViewModel", "Failed deleting backup notebook ${entry.displayName}", e)
+                Log.e("MainViewModel", "Error deleting backup notebook ${entry.fileName}", e)
             }
         }
     }
@@ -2438,17 +3286,32 @@ class MainViewModel @JvmOverloads constructor(
 
     fun executeImportSingleMerge() {
         val choice = _uiState.value.importSingleChoice ?: return
-        viewModelScope.launch(Dispatchers.IO) {
-            val merged = notebookRepository.importSingleNotebookMergeActive(choice.words)
+        if (_uiState.value.activeNotebook == null) {
+            _uiState.update { it.copy(errorMessage = "Kein aktives Notizbuch vorhanden.") }
+            return
+        }
+        viewModelScope.launch(ioDispatcher) {
+            val merged = try {
+                notebookRepository.importSingleNotebookMergeActive(choice.words)
+            } catch (e: IllegalStateException) {
+                _uiState.update { it.copy(errorMessage = e.message) }
+                return@launch
+            }
             repository.reloadRoomWithItems(merged)
+            if (externalStorage.hasFolderUri()) {
+                externalStorage.saveHistory(merged)
+            }
             val updatedAll = notebookRepository.listAllNotebooks()
             val active = notebookRepository.getActiveNotebook()
+            val backupSnapshot = runCatching { notebookBackupManager.scanBackupSnapshot() }.getOrNull()
             withContext(Dispatchers.Main) {
                 _uiState.value = _uiState.value.copy(
                     importSingleChoice = null,
                     allNotebooks = updatedAll,
                     activeNotebook = active,
-                    importStatusMessage = "${choice.words.size} Wörter in '${active.name}' zusammengeführt!"
+                    backupNotebooks = backupSnapshot?.allEntries ?: _uiState.value.backupNotebooks,
+                    externalFolderScans = backupSnapshot?.externalFolderScans ?: _uiState.value.externalFolderScans,
+                    importStatusMessage = "${merged.size} Wörter in '${active?.name ?: choice.detectedName}' zusammengeführt!"
                 )
             }
         }
@@ -2457,7 +3320,7 @@ class MainViewModel @JvmOverloads constructor(
     fun executeImportSingleAsNew(notebookName: String) {
         val choice = _uiState.value.importSingleChoice ?: return
         val nameToUse = notebookName.trim().ifBlank { choice.detectedName }
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
             val newNotebook = notebookRepository.importSingleNotebookAsNew(
                 name = nameToUse,
                 words = choice.words,
@@ -2465,7 +3328,11 @@ class MainViewModel @JvmOverloads constructor(
             )
             val activeHistory = notebookRepository.loadActiveHistory()
             repository.reloadRoomWithItems(activeHistory)
+            if (externalStorage.hasFolderUri()) {
+                externalStorage.saveHistory(activeHistory)
+            }
             val updatedAll = notebookRepository.listAllNotebooks()
+            val backupSnapshot = runCatching { notebookBackupManager.scanBackupSnapshot() }.getOrNull()
 
             // Apply theme/language from imported settings if present
             if (choice.settings != null) {
@@ -2487,10 +3354,12 @@ class MainViewModel @JvmOverloads constructor(
                     importSingleChoice = null,
                     allNotebooks = updatedAll,
                     activeNotebook = newNotebook,
+                    backupNotebooks = backupSnapshot?.allEntries ?: _uiState.value.backupNotebooks,
+                    externalFolderScans = backupSnapshot?.externalFolderScans ?: _uiState.value.externalFolderScans,
                     selectedTheme = AppThemePackage.fromId(newNotebook.settings.themeColorId),
                     themeMode = newNotebook.settings.themeMode,
                     appLanguage = newNotebook.settings.appLanguage,
-                    importStatusMessage = "Notizbuch '${newNotebook.name}' mit ${choice.words.size} Wörtern erstellt!",
+                    importStatusMessage = "Notizbuch '${newNotebook.name}' mit ${activeHistory.size} Wörtern erstellt!",
                     postImportApiKeyPrompt = promptKey
                 )
             }
@@ -2499,14 +3368,18 @@ class MainViewModel @JvmOverloads constructor(
 
     fun executeImportMultiSeparate() {
         val choice = _uiState.value.importMultiChoice ?: return
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
             val importedList = notebookRepository.importMultipleNotebooksSeparate(choice.packages)
-            val active = notebookRepository.getActiveNotebook()
+            val active = notebookRepository.getActiveNotebook() ?: importedList.firstOrNull()
             val activeHistory = notebookRepository.loadActiveHistory()
             repository.reloadRoomWithItems(activeHistory)
+            if (externalStorage.hasFolderUri()) {
+                externalStorage.saveHistory(activeHistory)
+            }
             val updatedAll = notebookRepository.listAllNotebooks()
+            val backupSnapshot = runCatching { notebookBackupManager.scanBackupSnapshot() }.getOrNull()
             withContext(Dispatchers.Main) {
-                val promptKey = if (!apiKeyManager.isKeyConfigured() || importedList.any { it.settings.selectedProvider.isNotBlank() }) {
+                val promptKey = if (active != null && (!apiKeyManager.isKeyConfigured() || importedList.any { it.settings.selectedProvider.isNotBlank() })) {
                     PostImportApiKeyPrompt(
                         notebookName = active.name,
                         provider = active.settings.selectedProvider,
@@ -2518,9 +3391,11 @@ class MainViewModel @JvmOverloads constructor(
                     importMultiChoice = null,
                     allNotebooks = updatedAll,
                     activeNotebook = active,
-                    selectedTheme = AppThemePackage.fromId(active.settings.themeColorId),
-                    themeMode = active.settings.themeMode,
-                    appLanguage = active.settings.appLanguage,
+                    backupNotebooks = backupSnapshot?.allEntries ?: _uiState.value.backupNotebooks,
+                    externalFolderScans = backupSnapshot?.externalFolderScans ?: _uiState.value.externalFolderScans,
+                    selectedTheme = active?.let { AppThemePackage.fromId(it.settings.themeColorId) } ?: _uiState.value.selectedTheme,
+                    themeMode = active?.settings?.themeMode ?: _uiState.value.themeMode,
+                    appLanguage = active?.settings?.appLanguage ?: _uiState.value.appLanguage,
                     importStatusMessage = "${importedList.size} Notizbücher erfolgreich importiert!",
                     postImportApiKeyPrompt = promptKey
                 )
@@ -2531,7 +3406,7 @@ class MainViewModel @JvmOverloads constructor(
     fun executeImportMultiAsSingle(notebookName: String) {
         val choice = _uiState.value.importMultiChoice ?: return
         val nameToUse = notebookName.trim().ifBlank { choice.fallbackName }
-        viewModelScope.launch(Dispatchers.IO) {
+        viewModelScope.launch(ioDispatcher) {
             val allWords = choice.packages.flatMap { it.words }
             val firstSettings = choice.packages.firstOrNull { it.settings != null }?.settings
             val newNotebook = notebookRepository.importMultipleNotebooksAsSingle(
@@ -2541,7 +3416,11 @@ class MainViewModel @JvmOverloads constructor(
             )
             val activeHistory = notebookRepository.loadActiveHistory()
             repository.reloadRoomWithItems(activeHistory)
+            if (externalStorage.hasFolderUri()) {
+                externalStorage.saveHistory(activeHistory)
+            }
             val updatedAll = notebookRepository.listAllNotebooks()
+            val backupSnapshot = runCatching { notebookBackupManager.scanBackupSnapshot() }.getOrNull()
 
             if (firstSettings != null) {
                 themePreferences.saveSelectedTheme(AppThemePackage.fromId(firstSettings.themeColorId))
@@ -2562,10 +3441,12 @@ class MainViewModel @JvmOverloads constructor(
                     importMultiChoice = null,
                     allNotebooks = updatedAll,
                     activeNotebook = newNotebook,
+                    backupNotebooks = backupSnapshot?.allEntries ?: _uiState.value.backupNotebooks,
+                    externalFolderScans = backupSnapshot?.externalFolderScans ?: _uiState.value.externalFolderScans,
                     selectedTheme = AppThemePackage.fromId(newNotebook.settings.themeColorId),
                     themeMode = newNotebook.settings.themeMode,
                     appLanguage = newNotebook.settings.appLanguage,
-                    importStatusMessage = "Notizbuch '${newNotebook.name}' mit ${allWords.size} Wörtern erstellt!",
+                    importStatusMessage = "Notizbuch '${newNotebook.name}' mit ${activeHistory.size} Wörtern erstellt!",
                     postImportApiKeyPrompt = promptKey
                 )
             }
@@ -2602,38 +3483,36 @@ class MainViewModel @JvmOverloads constructor(
         _uiState.update { it.copy(isCreateNotebookDialogOpen = false) }
     }
 
-    fun openManageNotebooksDialog() {
+    fun openManageNotebooksDialog(initialSection: Int = 0) {
         val currentLanguage = themePreferences.getAppLanguage()
         _uiState.update {
             it.copy(
                 appLanguage = currentLanguage,
-                isManageNotebooksDialogOpen = true
+                isManageNotebooksDialogOpen = true,
+                manageNotebooksInitialSection = initialSection
             )
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            val all = notebookRepository.listAllNotebooks()
-            _uiState.update { it.copy(allNotebooks = all) }
-        }
+        startBackupAutoRefreshTicker()
         refreshBackupNotebooks()
     }
 
     fun closeManageNotebooksDialog() {
+        backupTickerJob?.cancel()
+        backupTickerJob = null
         _uiState.update { it.copy(isManageNotebooksDialogOpen = false) }
     }
 
-    fun onOpenNotebookManagerFromSettings() {
+    fun onOpenNotebookManagerFromSettings(initialSection: Int = 0) {
         val currentLanguage = themePreferences.getAppLanguage()
         _uiState.update {
             it.copy(
                 isApiKeyDialogOpen = false,
                 appLanguage = currentLanguage,
-                isManageNotebooksDialogOpen = true
+                isManageNotebooksDialogOpen = true,
+                manageNotebooksInitialSection = initialSection
             )
         }
-        viewModelScope.launch(Dispatchers.IO) {
-            val all = notebookRepository.listAllNotebooks()
-            _uiState.update { it.copy(allNotebooks = all) }
-        }
+        startBackupAutoRefreshTicker()
         refreshBackupNotebooks()
     }
 
@@ -2696,4 +3575,10 @@ class MainViewModel @JvmOverloads constructor(
         super.onCleared()
         ttsManager.shutdown()
     }
+
+    private data class TripleSync(
+        val snapshot: com.example.data.notebook.BackupScanSnapshot,
+        val discovery: SyncDiscoveryResult,
+        val permState: DeletionPermissionState
+    )
 }

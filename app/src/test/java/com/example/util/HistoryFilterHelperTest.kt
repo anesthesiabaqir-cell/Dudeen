@@ -26,6 +26,23 @@ class HistoryFilterHelperTest {
     )
 
     @Test
+    fun selectedPrioritySurvivesDirectionChanges() {
+        val noun = createEntity(1, "Ähre", "Nomen", "Feminin", "die").copy(timestamp = 1000)
+        val verb = createEntity(2, "zahlen", "Verb").copy(timestamp = 9000)
+        val items = listOf(verb, noun)
+        for (direction in SortDirection.values()) {
+            val gender = HistorySortOption(HistorySortField.GENDER, direction, genderTarget = GenderSortTarget.FEMININ)
+            val date = HistorySortOption(HistorySortField.DATE, direction, DateSortMode.MANUAL, 1100)
+            assertEquals(noun, HistoryFilterHelper.sortHistory(items, gender).first())
+            assertEquals(noun, HistoryFilterHelper.sortHistory(items, date).first())
+            val type = HistorySortOption(HistorySortField.TYPE, direction)
+            assertEquals(if (direction == SortDirection.ASCENDING) noun else verb, HistoryFilterHelper.sortHistory(items, type).first())
+        }
+        assertEquals(noun, HistoryFilterHelper.sortHistory(items,
+            HistorySortOption(HistorySortField.NAME, SortDirection.ASCENDING)).first())
+    }
+
+    @Test
     fun testClassification_exactCategories() {
         val noun = createEntity(id = 1, word = "Tisch", type = "Nomen", gender = "Maskulin", genderArticle = "der")
         val verb = createEntity(id = 2, word = "gehen", type = "Verb")

@@ -14,6 +14,12 @@ interface SearchQueryDao {
     @Query("SELECT * FROM user_search_queries WHERE LOWER(grammarType) = LOWER(:type) ORDER BY timestamp DESC LIMIT 40")
     fun getRecentQueriesByType(type: String): Flow<List<SearchQueryEntity>>
 
+    @Query("SELECT * FROM user_search_queries WHERE substr(grammarType, 1, length(:prefix)) = :prefix ORDER BY timestamp DESC LIMIT 40")
+    fun recentForNotebook(prefix: String): Flow<List<SearchQueryEntity>>
+
+    @Query("DELETE FROM user_search_queries WHERE substr(grammarType, 1, length(:prefix)) = :prefix")
+    suspend fun clearNotebook(prefix: String)
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertOrUpdate(entity: SearchQueryEntity): Long
 
