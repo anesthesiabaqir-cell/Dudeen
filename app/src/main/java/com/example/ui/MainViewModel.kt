@@ -98,12 +98,6 @@ data class ImportMultiChoice(
         get() = packages.associate { it.name to it.words }
 }
 
-data class PostImportApiKeyPrompt(
-    val notebookName: String,
-    val provider: String = "GEMINI",
-    val modelId: String = ""
-)
-
 data class PendingFirstSearchResult(
     val query: String,
     val outcome: GrammarSearchOutcome,
@@ -180,7 +174,6 @@ data class MainUiState(
     val grammarVerbError: String? = null,
     val importSingleChoice: ImportSingleChoice? = null,
     val importMultiChoice: ImportMultiChoice? = null,
-    val postImportApiKeyPrompt: PostImportApiKeyPrompt? = null,
     val currentManualTranslation: String = "",
     val isManualSyncing: Boolean = false,
     val syncDiscoveryResult: SyncDiscoveryResult? = null,
@@ -1736,7 +1729,7 @@ class MainViewModel @JvmOverloads constructor(
             _uiState.update { it.copy(firstSearchNameError = strings.firstSearchNotebookNameEmptyError) }
             return
         }
-        if (notebookRepository.isReservedPlaceholderName(trimmed)) {
+        if (NotebookRepository.isReservedPlaceholderName(trimmed)) {
             _uiState.update { it.copy(firstSearchNameError = strings.reservedDekloPlaceholderError) }
             return
         }
@@ -2376,7 +2369,7 @@ class MainViewModel @JvmOverloads constructor(
             _uiState.update { it.copy(createNotebookError = strings.firstSearchNotebookNameEmptyError) }
             return
         }
-        if (notebookRepository.isReservedPlaceholderName(trimmed)) {
+        if (NotebookRepository.isReservedPlaceholderName(trimmed)) {
             _uiState.update { it.copy(createNotebookError = strings.reservedDekloPlaceholderError) }
             return
         }
@@ -2421,7 +2414,7 @@ class MainViewModel @JvmOverloads constructor(
             _uiState.update { it.copy(renameNotebookError = strings.firstSearchNotebookNameEmptyError) }
             return
         }
-        if (notebookRepository.isReservedPlaceholderName(trimmed)) {
+        if (NotebookRepository.isReservedPlaceholderName(trimmed)) {
             _uiState.update { it.copy(renameNotebookError = strings.reservedDekloPlaceholderError) }
             return
         }
@@ -3385,33 +3378,6 @@ class MainViewModel @JvmOverloads constructor(
         _uiState.value = _uiState.value.copy(importMultiChoice = null)
     }
 
-    fun dismissPostImportApiKeyPrompt() {
-        _uiState.value = _uiState.value.copy(postImportApiKeyPrompt = null)
-    }
-
-    fun savePostImportApiKey(apiKey: String) {
-        val trimmed = apiKey.trim()
-        if (trimmed.isNotBlank()) {
-            apiKeyManager.saveApiKey(trimmed)
-            val currentSettings = _uiState.value.activeNotebook?.settings
-            if (currentSettings != null) {
-                val updated = currentSettings.copy(customApiKey = trimmed)
-                saveActiveNotebookSettings(updated)
-            }
-        }
-        _uiState.value = _uiState.value.copy(
-            postImportApiKeyPrompt = null,
-            hasApiKey = apiKeyManager.isKeyConfigured()
-        )
-    }
-
-    fun openSettingsFromPostImport() {
-        _uiState.value = _uiState.value.copy(
-            postImportApiKeyPrompt = null,
-            isApiKeyDialogOpen = true
-        )
-    }
-
     fun executeImportSingleMerge() {
         val choice = _uiState.value.importSingleChoice ?: return
         if (_uiState.value.activeNotebook == null) {
@@ -3470,14 +3436,6 @@ class MainViewModel @JvmOverloads constructor(
             }
 
             withContext(Dispatchers.Main) {
-                val promptKey = if (!apiKeyManager.isKeyConfigured() || choice.settings != null) {
-                    PostImportApiKeyPrompt(
-                        notebookName = newNotebook.name,
-                        provider = newNotebook.settings.selectedProvider,
-                        modelId = newNotebook.settings.selectedModel
-                    )
-                } else null
-
                 _uiState.value = _uiState.value.copy(
                     importSingleChoice = null,
                     allNotebooks = updatedAll,
@@ -3492,8 +3450,7 @@ class MainViewModel @JvmOverloads constructor(
                     selectedTheme = AppThemePackage.fromId(newNotebook.settings.themeColorId),
                     themeMode = newNotebook.settings.themeMode,
                     appLanguage = newNotebook.settings.appLanguage,
-                    importStatusMessage = "Notizbuch '${newNotebook.name}' mit ${activeHistory.size} Wörtern erstellt!",
-                    postImportApiKeyPrompt = promptKey
+                    importStatusMessage = "Notizbuch '${newNotebook.name}' mit ${activeHistory.size} Wörtern erstellt!"
                 )
             }
         }
@@ -3517,14 +3474,6 @@ class MainViewModel @JvmOverloads constructor(
         val updatedAll = notebookRepository.listAllNotebooks()
         val backupSnapshot = runCatching { notebookBackupManager.scanBackupSnapshot() }.getOrNull()
         withContext(Dispatchers.Main) {
-            val promptKey = if (active != null && (!apiKeyManager.isKeyConfigured() || importedList.any { it.settings.selectedProvider.isNotBlank() })) {
-                PostImportApiKeyPrompt(
-                    notebookName = active.name,
-                    provider = active.settings.selectedProvider,
-                    modelId = active.settings.selectedModel
-                )
-            } else null
-
             _uiState.value = _uiState.value.copy(
                 importMultiChoice = null,
                 allNotebooks = updatedAll,
@@ -3539,8 +3488,7 @@ class MainViewModel @JvmOverloads constructor(
                 selectedTheme = active?.let { AppThemePackage.fromId(it.settings.themeColorId) } ?: _uiState.value.selectedTheme,
                 themeMode = active?.settings?.themeMode ?: _uiState.value.themeMode,
                 appLanguage = active?.settings?.appLanguage ?: _uiState.value.appLanguage,
-                importStatusMessage = "${importedList.size} Notizbücher erfolgreich importiert!",
-                postImportApiKeyPrompt = promptKey
+                importStatusMessage = "${importedList.size} Notizbücher erfolgreich importiert!"
             )
         }
     }
@@ -3571,14 +3519,6 @@ class MainViewModel @JvmOverloads constructor(
             }
 
             withContext(Dispatchers.Main) {
-                val promptKey = if (!apiKeyManager.isKeyConfigured() || firstSettings != null) {
-                    PostImportApiKeyPrompt(
-                        notebookName = newNotebook.name,
-                        provider = newNotebook.settings.selectedProvider,
-                        modelId = newNotebook.settings.selectedModel
-                    )
-                } else null
-
                 _uiState.value = _uiState.value.copy(
                     importMultiChoice = null,
                     allNotebooks = updatedAll,
@@ -3593,8 +3533,7 @@ class MainViewModel @JvmOverloads constructor(
                     selectedTheme = AppThemePackage.fromId(newNotebook.settings.themeColorId),
                     themeMode = newNotebook.settings.themeMode,
                     appLanguage = newNotebook.settings.appLanguage,
-                    importStatusMessage = "Notizbuch '${newNotebook.name}' mit ${activeHistory.size} Wörtern erstellt!",
-                    postImportApiKeyPrompt = promptKey
+                    importStatusMessage = "Notizbuch '${newNotebook.name}' mit ${activeHistory.size} Wörtern erstellt!"
                 )
             }
         }

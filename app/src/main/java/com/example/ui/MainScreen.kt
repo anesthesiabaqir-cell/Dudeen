@@ -181,7 +181,6 @@ import com.example.ui.components.ImportSingleChoiceDialog
 import com.example.ui.components.JsonExportActionDialog
 import com.example.ui.components.NotebookManagerDialog
 import com.example.ui.components.NotebookSwitcher
-import com.example.ui.components.PostImportApiKeyDialog
 import com.example.ui.components.PrintExportDialog
 import com.example.ui.components.SelectNotebooksExportDialog
 import com.example.ui.components.SentenceResultView
@@ -1406,25 +1405,6 @@ fun MainScreen(
             },
             onDismiss = {
                 viewModel.dismissImportMultiChoice()
-            },
-            appLanguage = uiState.appLanguage
-        )
-    }
-
-    // Post-Import API Key Configuration Dialog
-    uiState.postImportApiKeyPrompt?.let { prompt ->
-        PostImportApiKeyDialog(
-            notebookName = prompt.notebookName,
-            provider = prompt.provider,
-            modelId = prompt.modelId,
-            onSaveApiKey = { key ->
-                viewModel.savePostImportApiKey(key)
-            },
-            onOpenFullSettings = {
-                viewModel.openSettingsFromPostImport()
-            },
-            onSkip = {
-                viewModel.dismissPostImportApiKeyPrompt()
             },
             appLanguage = uiState.appLanguage
         )
