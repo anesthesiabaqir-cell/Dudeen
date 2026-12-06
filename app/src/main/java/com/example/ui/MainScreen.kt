@@ -1149,7 +1149,8 @@ fun MainScreen(
             },
             appLanguage = uiState.appLanguage,
             initialThemeColorId = uiState.selectedTheme.id,
-            initialThemeMode = uiState.themeMode
+            initialThemeMode = uiState.themeMode,
+            errorMessage = uiState.createNotebookError
         )
     }
 

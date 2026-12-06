@@ -1023,10 +1023,16 @@ private fun NotebooksWorkspaceSection(
     }
 
     val allExternalEntries = remember(externalFolderScans, backupNotebooks) {
-        if (externalFolderScans.isNotEmpty()) {
+        val raw = if (externalFolderScans.isNotEmpty()) {
             externalFolderScans.flatMap { it.entries }
         } else {
             backupNotebooks.filter { it.sourceType == BackupNotebookSourceType.EXTERNAL_FOLDER }
+        }
+        raw.filter { entry ->
+            entry.sourceType == BackupNotebookSourceType.EXTERNAL_FOLDER &&
+                !entry.uniqueKey.startsWith("shield::", ignoreCase = true) &&
+                !NotebookRepository.isCombinedShieldBackupFileName(entry.fileName) &&
+                entry.displayName.isNotBlank()
         }
     }
 
@@ -1209,14 +1215,18 @@ private fun NotebooksWorkspaceSection(
                                     palette = palette,
                                     strings = strings
                                 )
-                                HorizontalDivider(thickness = 0.8.dp, color = palette.divider)
                             }
 
                             LazyColumn(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f, fill = false),
-                                contentPadding = PaddingValues(10.dp),
+                                contentPadding = PaddingValues(
+                                    start = 10.dp,
+                                    end = 10.dp,
+                                    top = if (selectedPrimaryIds.isNotEmpty()) 8.dp else 10.dp,
+                                    bottom = 10.dp
+                                ),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 items(notebooks, key = { it.id }) { notebook ->
@@ -1381,14 +1391,18 @@ private fun NotebooksWorkspaceSection(
                                     palette = palette,
                                     strings = strings
                                 )
-                                HorizontalDivider(thickness = 0.8.dp, color = palette.divider)
                             }
 
                             LazyColumn(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f, fill = false),
-                                contentPadding = PaddingValues(10.dp),
+                                contentPadding = PaddingValues(
+                                    start = 10.dp,
+                                    end = 10.dp,
+                                    top = if (selectedExternalKeys.isNotEmpty()) 8.dp else 10.dp,
+                                    bottom = 10.dp
+                                ),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 if (externalFolderScans.isNotEmpty()) {
@@ -1620,70 +1634,79 @@ private fun BulkSelectionActionBar(
     palette: NotebookDialogPalette,
     strings: SettingsStrings
 ) {
-    Row(
+    Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .background(palette.cardSurfaceSubtle)
-            .padding(start = 14.dp, end = 6.dp, top = 2.dp, bottom = 2.dp)
+            .padding(start = 10.dp, end = 10.dp, top = 8.dp)
             .testTag("bulk_selection_action_bar"),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        shape = ControlMetrics.panel,
+        color = palette.cardSurface,
+        border = BorderStroke(1.dp, palette.cardBorder)
     ) {
-        Text(
-            text = strings.selectionCountLabel(selectedCount),
-            fontSize = 13.sp,
-            fontWeight = FontWeight.Bold,
-            color = palette.primary
-        )
-
         Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(palette.primaryContainer.copy(alpha = 0.28f))
+                .padding(start = 12.dp, end = 6.dp, top = 3.dp, bottom = 3.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // 1. Select All (Icon only, same color as Deselect)
-            IconButton(
-                onClick = onSelectAll,
-                modifier = Modifier
-                    .size(44.dp)
-                    .testTag("bulk_select_all_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.SelectAll,
-                    contentDescription = strings.selectAllButton,
-                    tint = palette.primary,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
+            Text(
+                text = strings.selectionCountLabel(selectedCount),
+                fontSize = 13.sp,
+                fontWeight = FontWeight.Bold,
+                color = palette.onPrimaryContainer
+            )
 
-            // 2. Delete (Red trash bin icon identical to history deletion)
-            IconButton(
-                onClick = onDeleteSelected,
-                enabled = selectedCount > 0,
-                modifier = Modifier
-                    .size(44.dp)
-                    .testTag("bulk_delete_selected_button")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
-                Icon(
-                    imageVector = Icons.Default.DeleteOutline,
-                    contentDescription = strings.deleteSelectedButton,
-                    tint = if (selectedCount > 0) Color(0xFFE53935) else Color(0xFFE53935).copy(alpha = 0.4f),
-                    modifier = Modifier.size(22.dp)
-                )
-            }
+                // 1. Select All (Icon only, same color as Deselect)
+                IconButton(
+                    onClick = onSelectAll,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("bulk_select_all_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.SelectAll,
+                        contentDescription = strings.selectAllButton,
+                        tint = palette.primary,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
 
-            // 3. Deselect (Icon only, same color as Select All)
-            IconButton(
-                onClick = onDeselectAll,
-                modifier = Modifier
-                    .size(44.dp)
-                    .testTag("bulk_cancel_selection_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Close,
-                    contentDescription = strings.cancel,
-                    tint = palette.primary,
-                    modifier = Modifier.size(22.dp)
-                )
+                // 2. Delete (Red trash bin icon matching Deklo hierarchical error color)
+                IconButton(
+                    onClick = onDeleteSelected,
+                    enabled = selectedCount > 0,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("bulk_delete_selected_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DeleteOutline,
+                        contentDescription = strings.deleteSelectedButton,
+                        tint = if (selectedCount > 0) palette.error else palette.error.copy(alpha = 0.4f),
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
+
+                // 3. Deselect (Icon only, same color as Select All)
+                IconButton(
+                    onClick = onDeselectAll,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("bulk_cancel_selection_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = strings.cancel,
+                        tint = palette.primary,
+                        modifier = Modifier.size(21.dp)
+                    )
+                }
             }
         }
     }

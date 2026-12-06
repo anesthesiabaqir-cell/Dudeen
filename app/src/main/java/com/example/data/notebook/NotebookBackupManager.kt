@@ -111,15 +111,22 @@ class NotebookBackupManager(
     private val notebookDebounceJobs = ConcurrentHashMap<String, Job>()
     private var allBackupDebounceJob: Job? = null
     private val fullSyncMutex = Mutex()
+    private val folderMembershipMutex = Mutex()
+    private val foldersLock = Any()
 
     init {
         loadFoldersFromPrefs()
     }
 
+    private fun readFoldersSnapshot(): List<BackupFolder> =
+        synchronized(foldersLock) { _backupFolders.value }
+
     private fun loadFoldersFromPrefs() {
         val rawJson = prefs.getString(KEY_FOLDERS_JSON, null)
         if (rawJson.isNullOrBlank()) {
-            _backupFolders.value = emptyList()
+            synchronized(foldersLock) {
+                _backupFolders.value = emptyList()
+            }
             return
         }
         try {
@@ -141,14 +148,18 @@ class NotebookBackupManager(
                     )
                 }
             }
-            _backupFolders.value = list
+            synchronized(foldersLock) {
+                _backupFolders.value = list
+            }
         } catch (e: Exception) {
             Log.e(TAG, "Failed to load backup folders from prefs", e)
-            _backupFolders.value = emptyList()
+            synchronized(foldersLock) {
+                _backupFolders.value = emptyList()
+            }
         }
     }
 
-    private fun saveFoldersToPrefs(folders: List<BackupFolder>) {
+    private fun saveFoldersToPrefsLocked(folders: List<BackupFolder>) {
         try {
             val jsonArray = JSONArray()
             folders.forEach { f ->
@@ -162,10 +173,45 @@ class NotebookBackupManager(
                 }
                 jsonArray.put(obj)
             }
-            prefs.edit().putString(KEY_FOLDERS_JSON, jsonArray.toString()).apply()
+            prefs.edit().putString(KEY_FOLDERS_JSON, jsonArray.toString()).commit()
             _backupFolders.value = folders
         } catch (e: Exception) {
             Log.e(TAG, "Failed to save backup folders to prefs", e)
+        }
+    }
+
+    private inline fun mutateFolderMembership(
+        crossinline transform: (List<BackupFolder>) -> List<BackupFolder>
+    ): List<BackupFolder> = synchronized(foldersLock) {
+        val updated = transform(_backupFolders.value)
+        saveFoldersToPrefsLocked(updated)
+        updated
+    }
+
+    private fun updateFolderStatusesByUri(
+        updatesByUri: Map<String, (BackupFolder) -> BackupFolder>
+    ) {
+        if (updatesByUri.isEmpty()) return
+        synchronized(foldersLock) {
+            val current = _backupFolders.value
+            var changed = false
+            val merged = current.map { existing ->
+                val updater = updatesByUri[existing.uriString]
+                if (updater != null) {
+                    val candidate = updater(existing)
+                    if (candidate != existing) {
+                        changed = true
+                        candidate
+                    } else {
+                        existing
+                    }
+                } else {
+                    existing
+                }
+            }
+            if (changed) {
+                saveFoldersToPrefsLocked(merged)
+            }
         }
     }
 
@@ -199,12 +245,13 @@ class NotebookBackupManager(
     }
 
     /**
-     * Adds a new backup folder, takes persistable URI permissions, and immediately triggers an initial backup.
+     * Adds a new backup folder, takes persistable URI permissions, commits membership atomically,
+     * and immediately triggers an initial backup.
      */
     suspend fun addFolder(uri: Uri): BackupFolder = withContext(Dispatchers.IO) {
         val uriStr = uri.toString()
 
-        // Take persistent read/write permissions
+        // Take persistent read/write permissions outside locks
         try {
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             context.contentResolver.takePersistableUriPermission(uri, flags)
@@ -214,86 +261,93 @@ class NotebookBackupManager(
 
         val resolvedName = resolveFolderDisplayName(uri)
         val newDocId = runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
-        val currentList = _backupFolders.value.toMutableList()
-
-        // Deduplicate by exact URI string OR matching SAF authority + tree document ID so reselecting
-        // an unavailable folder restores access in-place without creating a duplicate entry.
-        val existingIndex = currentList.indexOfFirst { existing ->
-            existing.uriString == uriStr || (
-                newDocId != null &&
-                    existing.uri.scheme == uri.scheme &&
-                    existing.uri.authority == uri.authority &&
-                    runCatching { DocumentsContract.getTreeDocumentId(existing.uri) == newDocId }.getOrDefault(false)
-                )
-        }
-        val previousUriStr = if (existingIndex >= 0) currentList[existingIndex].uriString else null
         val reachable = runCatching {
             val doc = getDocumentDirReadOnly(context, uri)
             doc != null && doc.exists() && doc.isDirectory && doc.canRead()
         }.getOrDefault(true)
 
-        val newFolder = if (existingIndex >= 0) {
-            val existing = currentList[existingIndex]
-            existing.copy(
-                uriString = uriStr,
-                displayName = resolvedName,
-                isReachable = reachable,
-                lastErrorMessage = if (reachable) null else existing.lastErrorMessage
-            )
-        } else {
-            BackupFolder(
-                uriString = uriStr,
-                displayName = resolvedName,
-                isPrimary = false,
-                isReachable = reachable,
-                lastBackupTimestamp = 0L,
-                lastErrorMessage = null
-            )
-        }
+        var previousUriStr: String? = null
+        var addedFolder: BackupFolder? = null
 
-        if (existingIndex >= 0) {
-            currentList[existingIndex] = newFolder
-        } else {
-            currentList.add(newFolder)
-        }
-
-        if (previousUriStr != null && previousUriStr != uriStr) {
-            // Migrate per-folder cached entries & acknowledged keys & deletion grant if Android assigned a new URI representation
-            synchronized(this@NotebookBackupManager) {
-                val map = loadCachedFolderEntriesMap()
-                val oldEntries = map.remove(previousUriStr)
-                if (oldEntries != null) {
-                    map[uriStr] = oldEntries.map { entry ->
-                        entry.copy(
-                            uniqueKey = entry.uniqueKey.replaceFirst(
-                                "folder::$previousUriStr::",
-                                "folder::$uriStr::"
-                            ),
-                            sourceFolderUri = uriStr
+        folderMembershipMutex.withLock {
+            mutateFolderMembership { current ->
+                val mutable = current.toMutableList()
+                // Deduplicate by exact URI string OR matching SAF authority + tree document ID so reselecting
+                // an unavailable folder restores access in-place without creating a duplicate entry.
+                val existingIndex = mutable.indexOfFirst { existing ->
+                    existing.uriString == uriStr || (
+                        newDocId != null &&
+                            existing.uri.scheme == uri.scheme &&
+                            existing.uri.authority == uri.authority &&
+                            runCatching { DocumentsContract.getTreeDocumentId(existing.uri) == newDocId }.getOrDefault(false)
                         )
-                    }
-                    saveCachedFolderEntriesMap(map)
                 }
-                val ackKeys = loadAcknowledgedKeys()
-                val oldPrefix = "folder::$previousUriStr::"
-                val newPrefix = "folder::$uriStr::"
-                if (ackKeys.any { it.startsWith(oldPrefix) }) {
-                    val migratedAck = ackKeys.map { k ->
-                        if (k.startsWith(oldPrefix)) newPrefix + k.removePrefix(oldPrefix) else k
-                    }.toSet()
-                    saveAcknowledgedKeys(migratedAck)
+                previousUriStr = if (existingIndex >= 0) mutable[existingIndex].uriString else null
+                val folder = if (existingIndex >= 0) {
+                    val existing = mutable[existingIndex]
+                    existing.copy(
+                        uriString = uriStr,
+                        displayName = resolvedName,
+                        isReachable = reachable,
+                        lastErrorMessage = if (reachable) null else existing.lastErrorMessage
+                    )
+                } else {
+                    BackupFolder(
+                        uriString = uriStr,
+                        displayName = resolvedName,
+                        isPrimary = false,
+                        isReachable = reachable,
+                        lastBackupTimestamp = 0L,
+                        lastErrorMessage = null
+                    )
                 }
+                addedFolder = folder
+                if (existingIndex >= 0) {
+                    mutable[existingIndex] = folder
+                } else {
+                    mutable.add(folder)
+                }
+                mutable
             }
-            if (prefs.getString(KEY_EXTERNAL_SAF_GRANTED_TREE_URI, null) == previousUriStr) {
-                prefs.edit().putString(KEY_EXTERNAL_SAF_GRANTED_TREE_URI, uriStr).apply()
+
+            val prevUri = previousUriStr
+            if (prevUri != null && prevUri != uriStr) {
+                // Migrate per-folder cached entries & acknowledged keys & deletion grant if Android assigned a new URI representation
+                synchronized(this@NotebookBackupManager) {
+                    val map = loadCachedFolderEntriesMap()
+                    val oldEntries = map.remove(prevUri)
+                    if (oldEntries != null) {
+                        map[uriStr] = oldEntries.map { entry ->
+                            entry.copy(
+                                uniqueKey = entry.uniqueKey.replaceFirst(
+                                    "folder::$prevUri::",
+                                    "folder::$uriStr::"
+                                ),
+                                sourceFolderUri = uriStr
+                            )
+                        }
+                        saveCachedFolderEntriesMap(map)
+                    }
+                    val ackKeys = loadAcknowledgedKeys()
+                    val oldPrefix = "folder::$prevUri::"
+                    val newPrefix = "folder::$uriStr::"
+                    if (ackKeys.any { it.startsWith(oldPrefix) }) {
+                        val migratedAck = ackKeys.map { k ->
+                            if (k.startsWith(oldPrefix)) newPrefix + k.removePrefix(oldPrefix) else k
+                        }.toSet()
+                        saveAcknowledgedKeys(migratedAck)
+                    }
+                }
+                if (prefs.getString(KEY_EXTERNAL_SAF_GRANTED_TREE_URI, null) == prevUri) {
+                    prefs.edit().putString(KEY_EXTERNAL_SAF_GRANTED_TREE_URI, uriStr).commit()
+                }
             }
         }
 
-        saveFoldersToPrefs(currentList)
-
+        val committedFolder = addedFolder!!
         // Perform initial backup of all existing saved notebooks to this folder
-        backupFolderInternal(newFolder)
-        newFolder
+        backupFolderInternal(committedFolder)
+        readFoldersSnapshot().find { it.uriString == uriStr } ?: committedFolder
     }
 
     /**
@@ -302,19 +356,19 @@ class NotebookBackupManager(
      * previously granted device deletion permission so the user must re-confirm scope.
      */
     fun setPrimaryFolder(uriString: String) {
-        val currentList = _backupFolders.value
-        val updated = currentList.map { folder ->
-            folder.copy(isPrimary = (folder.uriString == uriString))
-        }
         clearDeletionPermission()
-        saveFoldersToPrefs(updated)
+        removeCachedEntriesForFolder(uriString)
+        val updated = mutateFolderMembership { currentList ->
+            currentList.map { folder ->
+                folder.copy(isPrimary = (folder.uriString == uriString))
+            }
+        }
 
         val newPrimary = updated.find { it.isPrimary } ?: return
         if (!isFolderReachable(newPrimary)) return
 
         val allNotebooks = notebookRepository.listAllNotebooks()
-        val updatedFolders = updated.toMutableList()
-        var foldersChanged = false
+        val statusUpdates = LinkedHashMap<String, (BackupFolder) -> BackupFolder>()
 
         for (nb in allNotebooks) {
             try {
@@ -337,26 +391,30 @@ class NotebookBackupManager(
                 notebookRepository.saveSystemBackupHistory(nb.id, baselineWords)
 
                 // Sync baseline cumulatively into all non-primary Backup folders
-                for (i in updatedFolders.indices) {
-                    val folder = updatedFolders[i]
-                    if (folder.isPrimary) {
-                        updatedFolders[i] = folder.copy(
-                            isReachable = true,
-                            lastBackupTimestamp = System.currentTimeMillis(),
-                            lastErrorMessage = null
-                        )
-                        foldersChanged = true
+                val latestFolders = readFoldersSnapshot()
+                for (folder in latestFolders) {
+                    if (folder.uriString == newPrimary.uriString || folder.isPrimary) {
+                        val ts = System.currentTimeMillis()
+                        statusUpdates[folder.uriString] = { existing ->
+                            existing.copy(
+                                isReachable = true,
+                                lastBackupTimestamp = maxOf(existing.lastBackupTimestamp, ts),
+                                lastErrorMessage = null
+                            )
+                        }
                         continue
                     }
                     if (!isFolderReachable(folder)) continue
                     val backupJson = notebookRepository.buildNotebookJsonString(nb.id, baselineWords)
                     if (writeNotebookJsonToFolder(folder, fileName, backupJson)) {
-                        updatedFolders[i] = folder.copy(
-                            isReachable = true,
-                            lastBackupTimestamp = System.currentTimeMillis(),
-                            lastErrorMessage = null
-                        )
-                        foldersChanged = true
+                        val ts = System.currentTimeMillis()
+                        statusUpdates[folder.uriString] = { existing ->
+                            existing.copy(
+                                isReachable = true,
+                                lastBackupTimestamp = maxOf(existing.lastBackupTimestamp, ts),
+                                lastErrorMessage = null
+                            )
+                        }
                     }
                 }
             } catch (e: Exception) {
@@ -364,9 +422,7 @@ class NotebookBackupManager(
             }
         }
 
-        if (foldersChanged) {
-            saveFoldersToPrefs(updatedFolders)
-        }
+        updateFolderStatusesByUri(statusUpdates)
     }
 
     /**
@@ -374,7 +430,6 @@ class NotebookBackupManager(
      * Never auto-promotes another backup folder to Primary.
      */
     fun removeFolder(uriString: String) {
-        val removedWasPrimary = _backupFolders.value.any { it.uriString == uriString && it.isPrimary }
         try {
             val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             context.contentResolver.releasePersistableUriPermission(Uri.parse(uriString), flags)
@@ -382,12 +437,15 @@ class NotebookBackupManager(
             Log.w(TAG, "Failed to release persistable URI permission for $uriString", e)
         }
 
-        val updated = _backupFolders.value.filterNot { it.uriString == uriString }
+        var removedWasPrimary = false
+        mutateFolderMembership { current ->
+            removedWasPrimary = current.any { it.uriString == uriString && it.isPrimary }
+            current.filterNot { it.uriString == uriString }
+        }
         if (removedWasPrimary) {
             clearDeletionPermission()
         }
         removeCachedEntriesForFolder(uriString)
-        saveFoldersToPrefs(updated)
     }
 
     fun clearDeletionPermission() {
@@ -397,10 +455,10 @@ class NotebookBackupManager(
             .commit()
     }
 
-    fun hasExternalPrimaryFolder(): Boolean = _backupFolders.value.any { it.isPrimary }
+    fun hasExternalPrimaryFolder(): Boolean = readFoldersSnapshot().any { it.isPrimary }
 
     fun getDeletionPermissionState(): DeletionPermissionState {
-        val activePrimary = _backupFolders.value.find { it.isPrimary }
+        val activePrimary = readFoldersSnapshot().find { it.isPrimary }
         if (activePrimary == null) {
             val isGranted = notebookRepository.isDefaultPrimaryStorageWritable()
             return DeletionPermissionState(
@@ -431,7 +489,7 @@ class NotebookBackupManager(
     }
 
     fun grantAppOwnedDeletionPermission(): DeletionPermissionState {
-        if (_backupFolders.value.any { it.isPrimary }) {
+        if (readFoldersSnapshot().any { it.isPrimary }) {
             return getDeletionPermissionState()
         }
         val rootPath = notebookRepository.getRootDirectory().absolutePath
@@ -443,7 +501,7 @@ class NotebookBackupManager(
     }
 
     fun grantExternalPrimaryDeletionPermission(treeUri: Uri): Boolean {
-        val activePrimary = _backupFolders.value.find { it.isPrimary } ?: return false
+        val activePrimary = readFoldersSnapshot().find { it.isPrimary } ?: return false
         if (treeUri.scheme == "content") {
             try {
                 val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
@@ -473,18 +531,19 @@ class NotebookBackupManager(
         if (!writable) return false
 
         val newUriStr = treeUri.toString()
-        val updatedFolders = _backupFolders.value.map { folder ->
-            if (folder.isPrimary) {
-                folder.copy(
-                    uriString = newUriStr,
-                    isReachable = true,
-                    lastErrorMessage = null
-                )
-            } else {
-                folder
+        mutateFolderMembership { current ->
+            current.map { folder ->
+                if (folder.isPrimary) {
+                    folder.copy(
+                        uriString = newUriStr,
+                        isReachable = true,
+                        lastErrorMessage = null
+                    )
+                } else {
+                    folder
+                }
             }
         }
-        saveFoldersToPrefs(updatedFolders)
 
         prefs.edit()
             .putString(KEY_EXTERNAL_SAF_GRANTED_TREE_URI, newUriStr)
@@ -964,41 +1023,48 @@ class NotebookBackupManager(
      * marks reachability accurately so the user is notified during manual sync.
      */
     fun commitPrimary(notebookId: String, items: List<WordHistoryEntity>): Boolean {
-        val folders = _backupFolders.value
-        val primaryIndex = folders.indexOfFirst { it.isPrimary }
-        if (primaryIndex < 0) return true
-        val primary = folders[primaryIndex]
+        val primary = readFoldersSnapshot().find { it.isPrimary } ?: return true
         if (!isFolderReachable(primary)) {
             if (primary.isReachable) {
-                val updated = folders.toMutableList()
-                updated[primaryIndex] = primary.copy(isReachable = false, lastErrorMessage = "Ordner nicht erreichbar")
-                saveFoldersToPrefs(updated)
+                updateFolderStatusesByUri(
+                    mapOf(primary.uriString to { existing ->
+                        existing.copy(isReachable = false, lastErrorMessage = "Ordner nicht erreichbar")
+                    })
+                )
             }
             return false
         }
         val json = notebookRepository.buildNotebookJsonString(notebookId, items)
-        val fileName = ExportSharingManager.buildNotebookFileName(JSONObject(json).getString("notebook_name"))
+        val rawName = JSONObject(json).optString("notebook_name", "").trim()
+        if (rawName.isBlank()) return false
+        val fileName = ExportSharingManager.buildNotebookFileName(rawName)
         val success = writeNotebookJsonToFolder(primary, fileName, json)
-        val updated = folders.toMutableList()
-        updated[primaryIndex] = if (success) {
-            primary.copy(isReachable = true, lastBackupTimestamp = System.currentTimeMillis(), lastErrorMessage = null)
-        } else {
-            primary.copy(isReachable = false, lastErrorMessage = "Schreibfehler")
-        }
-        saveFoldersToPrefs(updated)
+        val ts = System.currentTimeMillis()
+        updateFolderStatusesByUri(
+            mapOf(primary.uriString to { existing ->
+                if (success) {
+                    existing.copy(
+                        isReachable = true,
+                        lastBackupTimestamp = maxOf(existing.lastBackupTimestamp, ts),
+                        lastErrorMessage = null
+                    )
+                } else {
+                    existing.copy(isReachable = false, lastErrorMessage = "Schreibfehler")
+                }
+            })
+        )
         return success
     }
 
     fun loadHistoryFromPrimaryIfReachable(notebookId: String): List<WordHistoryEntity>? {
-        val folders = _backupFolders.value
-        val primaryIndex = folders.indexOfFirst { it.isPrimary }
-        if (primaryIndex < 0) return null
-        val primaryFolder = folders[primaryIndex]
+        val primaryFolder = readFoldersSnapshot().find { it.isPrimary } ?: return null
         if (!isFolderReachable(primaryFolder)) {
             if (primaryFolder.isReachable) {
-                val updated = folders.toMutableList()
-                updated[primaryIndex] = primaryFolder.copy(isReachable = false, lastErrorMessage = "Ordner nicht erreichbar")
-                saveFoldersToPrefs(updated)
+                updateFolderStatusesByUri(
+                    mapOf(primaryFolder.uriString to { existing ->
+                        existing.copy(isReachable = false, lastErrorMessage = "Ordner nicht erreichbar")
+                    })
+                )
             }
             return null
         }
@@ -1009,12 +1075,12 @@ class NotebookBackupManager(
             readNotebookWordsFromFolder(primaryFolder, fileName)
         } catch (e: Exception) {
             Log.w(TAG, "Failed reading external primary ${primaryFolder.displayName}: ${e.message}")
-            val updated = _backupFolders.value.toMutableList()
-            val idx = updated.indexOfFirst { it.uriString == primaryFolder.uriString }
-            if (idx >= 0) {
-                updated[idx] = updated[idx].copy(isReachable = false, lastErrorMessage = e.localizedMessage ?: "Lesefehler")
-                saveFoldersToPrefs(updated)
-            }
+            val errMsg = e.localizedMessage ?: "Lesefehler"
+            updateFolderStatusesByUri(
+                mapOf(primaryFolder.uriString to { existing ->
+                    existing.copy(isReachable = false, lastErrorMessage = errMsg)
+                })
+            )
             null
         }
     }
@@ -1043,22 +1109,21 @@ class NotebookBackupManager(
         fullUpdatedItems: List<WordHistoryEntity>?,
         editedTranslationKey: String?
     ) {
-        val folders = _backupFolders.value
+        val folders = readFoldersSnapshot()
         if (folders.isEmpty()) return
 
         val nb = notebookRepository.listAllNotebooks().find { it.id == notebookId } ?: return
         val fileName = ExportSharingManager.buildNotebookFileName(nb.name, defaultName = "Notizbuch")
-        val updatedFolders = folders.toMutableList()
-        var hasChanges = false
+        val statusUpdates = LinkedHashMap<String, (BackupFolder) -> BackupFolder>()
         val tombstones = notebookRepository.loadDeletionTombstones(notebookId)
 
-        for (i in updatedFolders.indices) {
-            val folder = updatedFolders[i]
+        for (folder in folders) {
             if (folder.isPrimary) continue
             if (!isFolderReachable(folder)) {
                 if (folder.isReachable) {
-                    updatedFolders[i] = folder.copy(isReachable = false, lastErrorMessage = "Ordner nicht erreichbar")
-                    hasChanges = true
+                    statusUpdates[folder.uriString] = { existing ->
+                        existing.copy(isReachable = false, lastErrorMessage = "Ordner nicht erreichbar")
+                    }
                 }
                 continue
             }
@@ -1085,26 +1150,29 @@ class NotebookBackupManager(
 
                 val success = writeNotebookJsonToFolder(folder, fileName, jsonToWrite)
                 if (success) {
-                    updatedFolders[i] = folder.copy(
-                        isReachable = true,
-                        lastBackupTimestamp = System.currentTimeMillis(),
-                        lastErrorMessage = null
-                    )
-                    hasChanges = true
+                    val ts = System.currentTimeMillis()
+                    statusUpdates[folder.uriString] = { existing ->
+                        existing.copy(
+                            isReachable = true,
+                            lastBackupTimestamp = maxOf(existing.lastBackupTimestamp, ts),
+                            lastErrorMessage = null
+                        )
+                    }
                 } else {
-                    updatedFolders[i] = folder.copy(isReachable = false, lastErrorMessage = "Schreibfehler")
-                    hasChanges = true
+                    statusUpdates[folder.uriString] = { existing ->
+                        existing.copy(isReachable = false, lastErrorMessage = "Schreibfehler")
+                    }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Error syncing added entry in ${folder.displayName}", e)
-                updatedFolders[i] = folder.copy(isReachable = false, lastErrorMessage = e.localizedMessage)
-                hasChanges = true
+                val msg = e.localizedMessage
+                statusUpdates[folder.uriString] = { existing ->
+                    existing.copy(isReachable = false, lastErrorMessage = msg)
+                }
             }
         }
 
-        if (hasChanges) {
-            saveFoldersToPrefs(updatedFolders)
-        }
+        updateFolderStatusesByUri(statusUpdates)
     }
 
     /**
@@ -1119,17 +1187,15 @@ class NotebookBackupManager(
         deletedAt: Long = System.currentTimeMillis(),
         fullUpdatedItems: List<WordHistoryEntity>? = null
     ) {
-        val folders = _backupFolders.value
+        val folders = readFoldersSnapshot()
         if (folders.isEmpty()) return
 
         val nb = notebookRepository.listAllNotebooks().find { it.id == notebookId } ?: return
         val fileName = ExportSharingManager.buildNotebookFileName(nb.name, defaultName = "Notizbuch")
-        val updatedFolders = folders.toMutableList()
-        var hasChanges = false
+        val statusUpdates = LinkedHashMap<String, (BackupFolder) -> BackupFolder>()
         val normKey = if (word != null && type != null) notebookRepository.normalizeHistoryKey(word, type) else null
 
-        for (i in updatedFolders.indices) {
-            val folder = updatedFolders[i]
+        for (folder in folders) {
             if (folder.isPrimary) continue
             if (normKey != null) {
                 val key = pendingKey(folder, fileName)
@@ -1144,8 +1210,9 @@ class NotebookBackupManager(
             }
             if (!isFolderReachable(folder)) {
                 if (folder.isReachable) {
-                    updatedFolders[i] = folder.copy(isReachable = false, lastErrorMessage = "Ordner nicht erreichbar")
-                    hasChanges = true
+                    statusUpdates[folder.uriString] = { existing ->
+                        existing.copy(isReachable = false, lastErrorMessage = "Ordner nicht erreichbar")
+                    }
                 }
                 continue
             }
@@ -1184,27 +1251,30 @@ class NotebookBackupManager(
                                 }
                             }
                         }
-                        updatedFolders[i] = folder.copy(
-                            isReachable = true,
-                            lastBackupTimestamp = System.currentTimeMillis(),
-                            lastErrorMessage = null
-                        )
-                        hasChanges = true
+                        val ts = System.currentTimeMillis()
+                        statusUpdates[folder.uriString] = { existing ->
+                            existing.copy(
+                                isReachable = true,
+                                lastBackupTimestamp = maxOf(existing.lastBackupTimestamp, ts),
+                                lastErrorMessage = null
+                            )
+                        }
                     } else {
-                        updatedFolders[i] = folder.copy(isReachable = false, lastErrorMessage = "Schreibfehler")
-                        hasChanges = true
+                        statusUpdates[folder.uriString] = { existing ->
+                            existing.copy(isReachable = false, lastErrorMessage = "Schreibfehler")
+                        }
                     }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Error syncing deleted entry in ${folder.displayName}", e)
-                updatedFolders[i] = folder.copy(isReachable = false, lastErrorMessage = e.localizedMessage)
-                hasChanges = true
+                val msg = e.localizedMessage
+                statusUpdates[folder.uriString] = { existing ->
+                    existing.copy(isReachable = false, lastErrorMessage = msg)
+                }
             }
         }
 
-        if (hasChanges) {
-            saveFoldersToPrefs(updatedFolders)
-        }
+        updateFolderStatusesByUri(statusUpdates)
     }
 
     /**
@@ -1212,39 +1282,45 @@ class NotebookBackupManager(
      * leaving all non-primary Backup folders completely untouched.
      */
     fun syncPrimaryOnly(notebookId: String, primaryItems: List<WordHistoryEntity>) {
-        val folders = _backupFolders.value
-        val primaryIndex = folders.indexOfFirst { it.isPrimary }
-        if (primaryIndex < 0) return
+        val primaryFolder = readFoldersSnapshot().find { it.isPrimary } ?: return
 
-        val primaryFolder = folders[primaryIndex]
         if (!isFolderReachable(primaryFolder)) {
-            val updatedFolders = folders.toMutableList()
-            updatedFolders[primaryIndex] = primaryFolder.copy(isReachable = false, lastErrorMessage = "Ordner nicht erreichbar")
-            saveFoldersToPrefs(updatedFolders)
+            updateFolderStatusesByUri(
+                mapOf(primaryFolder.uriString to { existing ->
+                    existing.copy(isReachable = false, lastErrorMessage = "Ordner nicht erreichbar")
+                })
+            )
             return
         }
 
         val nb = notebookRepository.listAllNotebooks().find { it.id == notebookId } ?: return
         val fileName = ExportSharingManager.buildNotebookFileName(nb.name, defaultName = "Notizbuch")
-        val updatedFolders = folders.toMutableList()
 
         try {
             val jsonToWrite = notebookRepository.buildNotebookJsonString(notebookId, primaryItems)
             val success = writeNotebookJsonToFolder(primaryFolder, fileName, jsonToWrite)
-            if (success) {
-                updatedFolders[primaryIndex] = primaryFolder.copy(
-                    isReachable = true,
-                    lastBackupTimestamp = System.currentTimeMillis(),
-                    lastErrorMessage = null
-                )
-            } else {
-                updatedFolders[primaryIndex] = primaryFolder.copy(isReachable = false, lastErrorMessage = "Schreibfehler")
-            }
-            saveFoldersToPrefs(updatedFolders)
+            val ts = System.currentTimeMillis()
+            updateFolderStatusesByUri(
+                mapOf(primaryFolder.uriString to { existing ->
+                    if (success) {
+                        existing.copy(
+                            isReachable = true,
+                            lastBackupTimestamp = maxOf(existing.lastBackupTimestamp, ts),
+                            lastErrorMessage = null
+                        )
+                    } else {
+                        existing.copy(isReachable = false, lastErrorMessage = "Schreibfehler")
+                    }
+                })
+            )
         } catch (e: Exception) {
             Log.e(TAG, "Error updating primary storage in ${primaryFolder.displayName}", e)
-            updatedFolders[primaryIndex] = primaryFolder.copy(isReachable = false, lastErrorMessage = e.localizedMessage)
-            saveFoldersToPrefs(updatedFolders)
+            val msg = e.localizedMessage
+            updateFolderStatusesByUri(
+                mapOf(primaryFolder.uriString to { existing ->
+                    existing.copy(isReachable = false, lastErrorMessage = msg)
+                })
+            )
         }
     }
 
@@ -1252,16 +1328,14 @@ class NotebookBackupManager(
      * Syncs a promoted baseline to the Primary folder and cumulatively merges it into all Backup folders.
      */
     fun syncPromotedBaselineToAllFolders(notebookId: String, baselineItems: List<WordHistoryEntity>) {
-        val folders = _backupFolders.value
+        val folders = readFoldersSnapshot()
         if (folders.isEmpty()) return
 
         val nb = notebookRepository.listAllNotebooks().find { it.id == notebookId } ?: return
         val fileName = ExportSharingManager.buildNotebookFileName(nb.name, defaultName = "Notizbuch")
-        val updatedFolders = folders.toMutableList()
-        var hasChanges = false
+        val statusUpdates = LinkedHashMap<String, (BackupFolder) -> BackupFolder>()
 
-        for (i in updatedFolders.indices) {
-            val folder = updatedFolders[i]
+        for (folder in folders) {
             val json = notebookRepository.buildNotebookJsonString(notebookId, baselineItems)
             val key = pendingKey(folder, fileName)
             check(prefs.edit().putString(key, JSONObject().put("baseline", json).toString()).commit())
@@ -1269,21 +1343,21 @@ class NotebookBackupManager(
             try {
                 if (writeNotebookJsonToFolder(folder, fileName, json)) {
                     check(prefs.edit().remove(key).commit())
-                    updatedFolders[i] = folder.copy(
-                        isReachable = true,
-                        lastBackupTimestamp = System.currentTimeMillis(),
-                        lastErrorMessage = null
-                    )
-                    hasChanges = true
+                    val ts = System.currentTimeMillis()
+                    statusUpdates[folder.uriString] = { existing ->
+                        existing.copy(
+                            isReachable = true,
+                            lastBackupTimestamp = maxOf(existing.lastBackupTimestamp, ts),
+                            lastErrorMessage = null
+                        )
+                    }
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Error syncing promoted baseline to ${folder.displayName}: ${e.message}")
             }
         }
 
-        if (hasChanges) {
-            saveFoldersToPrefs(updatedFolders)
-        }
+        updateFolderStatusesByUri(statusUpdates)
     }
 
     /**
@@ -1297,7 +1371,7 @@ class NotebookBackupManager(
     }
 
     private fun backupSingleNotebookInternal(notebookId: String) = synchronized(notebookRepository) {
-        val folders = _backupFolders.value
+        val folders = readFoldersSnapshot()
         if (folders.isEmpty()) return
 
         val allNotebooks = notebookRepository.listAllNotebooks()
@@ -1310,19 +1384,18 @@ class NotebookBackupManager(
         }
 
         val fileName = ExportSharingManager.buildNotebookFileName(nb.name, defaultName = "Notizbuch")
-        val updatedFolders = folders.toMutableList()
-        var hasChanges = false
+        val statusUpdates = LinkedHashMap<String, (BackupFolder) -> BackupFolder>()
         val tombstones = notebookRepository.loadDeletionTombstones(notebookId)
 
-        for (i in updatedFolders.indices) {
-            val folder = updatedFolders[i]
+        for (folder in folders) {
             if (folder.isPrimary) continue
             try {
                 val docDir = getDocumentDir(context, folder.uri)
                 if (docDir == null || !docDir.exists() || !docDir.canWrite()) {
                     if (folder.isReachable) {
-                        updatedFolders[i] = folder.copy(isReachable = false, lastErrorMessage = "Ordner nicht erreichbar")
-                        hasChanges = true
+                        statusUpdates[folder.uriString] = { existing ->
+                            existing.copy(isReachable = false, lastErrorMessage = "Ordner nicht erreichbar")
+                        }
                     }
                     continue
                 }
@@ -1343,39 +1416,43 @@ class NotebookBackupManager(
 
                 val success = writeNotebookJsonToFolder(folder, fileName, jsonString)
                 if (success) {
-                    updatedFolders[i] = folder.copy(
-                        isReachable = true,
-                        lastBackupTimestamp = System.currentTimeMillis(),
-                        lastErrorMessage = null
-                    )
-                    hasChanges = true
+                    val ts = System.currentTimeMillis()
+                    statusUpdates[folder.uriString] = { existing ->
+                        existing.copy(
+                            isReachable = true,
+                            lastBackupTimestamp = maxOf(existing.lastBackupTimestamp, ts),
+                            lastErrorMessage = null
+                        )
+                    }
                 } else {
-                    updatedFolders[i] = folder.copy(isReachable = false, lastErrorMessage = "Datei konnte nicht erstellt werden")
-                    hasChanges = true
+                    statusUpdates[folder.uriString] = { existing ->
+                        existing.copy(isReachable = false, lastErrorMessage = "Datei konnte nicht erstellt werden")
+                    }
                 }
             } catch (e: Exception) {
                 Log.e(TAG, "Error writing to backup folder ${folder.displayName}", e)
-                updatedFolders[i] = folder.copy(isReachable = false, lastErrorMessage = e.localizedMessage)
-                hasChanges = true
+                val msg = e.localizedMessage
+                statusUpdates[folder.uriString] = { existing ->
+                    existing.copy(isReachable = false, lastErrorMessage = msg)
+                }
             }
         }
 
-        if (hasChanges) {
-            saveFoldersToPrefs(updatedFolders)
-        }
+        updateFolderStatusesByUri(statusUpdates)
     }
 
     private fun backupFolderInternal(folder: BackupFolder) = synchronized(notebookRepository) {
+        val currentTarget = readFoldersSnapshot().find { it.uriString == folder.uriString } ?: return
         val allNotebooks = notebookRepository.listAllNotebooks()
-        val updatedFolders = _backupFolders.value.toMutableList()
-        val index = updatedFolders.indexOfFirst { it.uriString == folder.uriString }
-        if (index < 0) return
 
         try {
-            val docDir = getDocumentDir(context, folder.uri)
+            val docDir = getDocumentDir(context, currentTarget.uri)
             if (docDir == null || !docDir.exists() || !docDir.canWrite()) {
-                updatedFolders[index] = folder.copy(isReachable = false, lastErrorMessage = "Ordner nicht erreichbar")
-                saveFoldersToPrefs(updatedFolders)
+                updateFolderStatusesByUri(
+                    mapOf(currentTarget.uriString to { existing ->
+                        existing.copy(isReachable = false, lastErrorMessage = "Ordner nicht erreichbar")
+                    })
+                )
                 return
             }
 
@@ -1383,13 +1460,13 @@ class NotebookBackupManager(
             for (nb in allNotebooks) {
                 val tombstones = notebookRepository.loadDeletionTombstones(nb.id)
                 val fileName = ExportSharingManager.buildNotebookFileName(nb.name, defaultName = "Notizbuch")
-                val existingInFolder = readNotebookWordsFromFolder(folder, fileName)
+                val existingInFolder = readNotebookWordsFromFolder(currentTarget, fileName)
                     ?.let { notebookRepository.filterByTombstones(it, tombstones) }
                 val localPrimaryWords = notebookRepository.filterByTombstones(
                     notebookRepository.loadNotebookHistoryLocalOnly(nb.id),
                     tombstones
                 )
-                val mergedWords = if (folder.isPrimary) {
+                val mergedWords = if (currentTarget.isPrimary) {
                     val merged = existingInFolder ?: localPrimaryWords
                     if (merged != localPrimaryWords) {
                         notebookRepository.saveNotebookHistoryLocalOnly(nb.id, merged)
@@ -1409,21 +1486,29 @@ class NotebookBackupManager(
                 }
 
                 val jsonString = notebookRepository.buildNotebookJsonString(nb.id, mergedWords)
-                val success = writeNotebookJsonToFolder(folder, fileName, jsonString)
+                val success = writeNotebookJsonToFolder(currentTarget, fileName, jsonString)
                 if (success) writtenCount++
             }
 
             val complete = writtenCount == allNotebooks.size
-            updatedFolders[index] = folder.copy(
-                isReachable = complete,
-                lastBackupTimestamp = if (complete) System.currentTimeMillis() else folder.lastBackupTimestamp,
-                lastErrorMessage = if (complete) null else "Schreibfehler"
+            val ts = System.currentTimeMillis()
+            updateFolderStatusesByUri(
+                mapOf(currentTarget.uriString to { existing ->
+                    existing.copy(
+                        isReachable = complete,
+                        lastBackupTimestamp = if (complete) maxOf(existing.lastBackupTimestamp, ts) else existing.lastBackupTimestamp,
+                        lastErrorMessage = if (complete) null else "Schreibfehler"
+                    )
+                })
             )
-            saveFoldersToPrefs(updatedFolders)
         } catch (e: Exception) {
-            Log.e(TAG, "Error writing initial backup to ${folder.displayName}", e)
-            updatedFolders[index] = folder.copy(isReachable = false, lastErrorMessage = e.localizedMessage)
-            saveFoldersToPrefs(updatedFolders)
+            Log.e(TAG, "Error writing initial backup to ${currentTarget.displayName}", e)
+            val msg = e.localizedMessage
+            updateFolderStatusesByUri(
+                mapOf(currentTarget.uriString to { existing ->
+                    existing.copy(isReachable = false, lastErrorMessage = msg)
+                })
+            )
         }
     }
 
@@ -1585,25 +1670,26 @@ class NotebookBackupManager(
     }
 
     fun writeCombinedShieldToExternalPrimaryOnly(jsonContent: String): Boolean {
-        val folders = _backupFolders.value
-        val primaryIndex = folders.indexOfFirst { it.isPrimary }
-        if (primaryIndex < 0) return false
-        val primaryFolder = folders[primaryIndex]
+        val primaryFolder = readFoldersSnapshot().find { it.isPrimary } ?: return false
         val ok = writeCombinedShieldJsonSafelyToFolder(primaryFolder, jsonContent)
-        val updated = folders.toMutableList()
-        updated[primaryIndex] = if (ok) {
-            primaryFolder.copy(
-                isReachable = true,
-                lastBackupTimestamp = System.currentTimeMillis(),
-                lastErrorMessage = null
-            )
-        } else {
-            primaryFolder.copy(
-                isReachable = isFolderReachableReadOnly(primaryFolder, requireWrite = true),
-                lastErrorMessage = "Shield-Backup fehlgeschlagen"
-            )
-        }
-        saveFoldersToPrefs(updated)
+        val ts = System.currentTimeMillis()
+        val reachableAfter = if (ok) true else isFolderReachableReadOnly(primaryFolder, requireWrite = true)
+        updateFolderStatusesByUri(
+            mapOf(primaryFolder.uriString to { existing ->
+                if (ok) {
+                    existing.copy(
+                        isReachable = true,
+                        lastBackupTimestamp = maxOf(existing.lastBackupTimestamp, ts),
+                        lastErrorMessage = null
+                    )
+                } else {
+                    existing.copy(
+                        isReachable = reachableAfter,
+                        lastErrorMessage = "Shield-Backup fehlgeschlagen"
+                    )
+                }
+            })
+        )
         return ok
     }
 
@@ -1611,7 +1697,7 @@ class NotebookBackupManager(
      * Strictly read-only scan of `Deklo_Shield_Backup.json` across all registered Primary and Backup folders.
      */
     fun readCombinedShieldRecordsFromRegisteredFolders(): List<ExternalCombinedShieldRecord> {
-        val folders = _backupFolders.value
+        val folders = readFoldersSnapshot()
         if (folders.isEmpty()) return emptyList()
         val out = mutableListOf<ExternalCombinedShieldRecord>()
         for (folder in folders) {
@@ -1683,33 +1769,36 @@ class NotebookBackupManager(
                 failedDestinationLabels = emptyList()
             )
 
-        val folders = _backupFolders.value
+        val folders = readFoldersSnapshot()
         val nonPrimaryFolders = folders.filter { !it.isPrimary }
-        val updatedFolders = folders.toMutableList()
-        var foldersChanged = false
+        val statusUpdates = LinkedHashMap<String, (BackupFolder) -> BackupFolder>()
         val failedDestinations = mutableListOf<String>()
         var totalWritten = 0
 
         // 1. Write ONE copy into configured Primary folder (external Primary if set, else default Primary)
-        val externalPrimaryIndex = updatedFolders.indexOfFirst { it.isPrimary }
-        val primarySucceeded = if (externalPrimaryIndex >= 0) {
-            val primaryFolder = updatedFolders[externalPrimaryIndex]
-            val ok = writeCombinedShieldJsonSafelyToFolder(primaryFolder, combinedJson)
-            updatedFolders[externalPrimaryIndex] = if (ok) {
+        val externalPrimary = folders.find { it.isPrimary }
+        val primarySucceeded = if (externalPrimary != null) {
+            val ok = writeCombinedShieldJsonSafelyToFolder(externalPrimary, combinedJson)
+            if (ok) {
                 totalWritten++
-                primaryFolder.copy(
-                    isReachable = true,
-                    lastBackupTimestamp = System.currentTimeMillis(),
-                    lastErrorMessage = null
-                )
+                val ts = System.currentTimeMillis()
+                statusUpdates[externalPrimary.uriString] = { existing ->
+                    existing.copy(
+                        isReachable = true,
+                        lastBackupTimestamp = maxOf(existing.lastBackupTimestamp, ts),
+                        lastErrorMessage = null
+                    )
+                }
             } else {
-                failedDestinations.add(primaryFolder.displayName)
-                primaryFolder.copy(
-                    isReachable = isFolderReachableReadOnly(primaryFolder, requireWrite = true),
-                    lastErrorMessage = "Shield-Backup fehlgeschlagen"
-                )
+                failedDestinations.add(externalPrimary.displayName)
+                val reachableAfter = isFolderReachableReadOnly(externalPrimary, requireWrite = true)
+                statusUpdates[externalPrimary.uriString] = { existing ->
+                    existing.copy(
+                        isReachable = reachableAfter,
+                        lastErrorMessage = "Shield-Backup fehlgeschlagen"
+                    )
+                }
             }
-            foldersChanged = true
             ok
         } else {
             val localPrimaryFile = java.io.File(
@@ -1727,31 +1816,32 @@ class NotebookBackupManager(
 
         // 2. Write ONE copy into each added external Backup folder (!isPrimary)
         var successfulExternalFolders = 0
-        for (i in updatedFolders.indices) {
-            val folder = updatedFolders[i]
-            if (folder.isPrimary) continue
+        for (folder in nonPrimaryFolders) {
             val ok = writeCombinedShieldJsonSafelyToFolder(folder, combinedJson)
             if (ok) {
                 successfulExternalFolders++
                 totalWritten++
-                updatedFolders[i] = folder.copy(
-                    isReachable = true,
-                    lastBackupTimestamp = System.currentTimeMillis(),
-                    lastErrorMessage = null
-                )
+                val ts = System.currentTimeMillis()
+                statusUpdates[folder.uriString] = { existing ->
+                    existing.copy(
+                        isReachable = true,
+                        lastBackupTimestamp = maxOf(existing.lastBackupTimestamp, ts),
+                        lastErrorMessage = null
+                    )
+                }
             } else {
                 failedDestinations.add(folder.displayName)
-                updatedFolders[i] = folder.copy(
-                    isReachable = isFolderReachableReadOnly(folder, requireWrite = true),
-                    lastErrorMessage = "Shield-Backup fehlgeschlagen"
-                )
+                val reachableAfter = isFolderReachableReadOnly(folder, requireWrite = true)
+                statusUpdates[folder.uriString] = { existing ->
+                    existing.copy(
+                        isReachable = reachableAfter,
+                        lastErrorMessage = "Shield-Backup fehlgeschlagen"
+                    )
+                }
             }
-            foldersChanged = true
         }
 
-        if (foldersChanged) {
-            saveFoldersToPrefs(updatedFolders)
-        }
+        updateFolderStatusesByUri(statusUpdates)
 
         return BackupResult(
             totalWritten = totalWritten,
@@ -1923,11 +2013,9 @@ class NotebookBackupManager(
                 }
 
                 // Step 5: Sync and verify every configured external Primary & Backup folder
-                val folders = _backupFolders.value
-                val updatedFolders = folders.toMutableList()
-                var foldersChanged = false
-                for (i in updatedFolders.indices) {
-                    val folder = updatedFolders[i]
+                val folders = readFoldersSnapshot()
+                val statusUpdates = LinkedHashMap<String, (BackupFolder) -> BackupFolder>()
+                for (folder in folders) {
                     val roleType = if (folder.isPrimary) {
                         SyncTargetType.EXTERNAL_PRIMARY_FOLDER
                     } else {
@@ -1935,8 +2023,9 @@ class NotebookBackupManager(
                     }
 
                     if (!isFolderReachable(folder)) {
-                        updatedFolders[i] = folder.copy(isReachable = false, lastErrorMessage = "Ordner nicht erreichbar")
-                        foldersChanged = true
+                        statusUpdates[folder.uriString] = { existing ->
+                            existing.copy(isReachable = false, lastErrorMessage = "Ordner nicht erreichbar")
+                        }
                         targetResults.add(
                             SyncTargetResult(
                                 targetType = roleType,
@@ -1999,12 +2088,14 @@ class NotebookBackupManager(
                         }
 
                         val complete = folderWrittenNotebooks == notebookStates.size && folderError == null
-                        updatedFolders[i] = folder.copy(
-                            isReachable = complete,
-                            lastBackupTimestamp = if (complete) System.currentTimeMillis() else folder.lastBackupTimestamp,
-                            lastErrorMessage = if (complete) null else (folderError ?: "Schreibfehler")
-                        )
-                        foldersChanged = true
+                        val ts = System.currentTimeMillis()
+                        statusUpdates[folder.uriString] = { existing ->
+                            existing.copy(
+                                isReachable = complete,
+                                lastBackupTimestamp = if (complete) maxOf(existing.lastBackupTimestamp, ts) else existing.lastBackupTimestamp,
+                                lastErrorMessage = if (complete) null else (folderError ?: "Schreibfehler")
+                            )
+                        }
                         targetResults.add(
                             SyncTargetResult(
                                 targetType = roleType,
@@ -2017,8 +2108,9 @@ class NotebookBackupManager(
                         )
                     } catch (e: Exception) {
                         val msg = e.localizedMessage ?: "Synchronisierungsfehler"
-                        updatedFolders[i] = folder.copy(isReachable = false, lastErrorMessage = msg)
-                        foldersChanged = true
+                        statusUpdates[folder.uriString] = { existing ->
+                            existing.copy(isReachable = false, lastErrorMessage = msg)
+                        }
                         targetResults.add(
                             SyncTargetResult(
                                 targetType = roleType,
@@ -2032,9 +2124,7 @@ class NotebookBackupManager(
                     }
                 }
 
-                if (foldersChanged) {
-                    saveFoldersToPrefs(updatedFolders)
-                }
+                updateFolderStatusesByUri(statusUpdates)
 
                 val isOverallSuccess = targetResults.all { it.succeeded }
                 val totalSynchronizedItems = maxOf(
@@ -2059,19 +2149,14 @@ class NotebookBackupManager(
      * without scanning, discovering, or auto-registering files from it at startup.
      */
     fun checkExternalPrimaryReachability(): Pair<Boolean, String?> {
-        val currentList = _backupFolders.value
-        val primaryIndex = currentList.indexOfFirst { it.isPrimary }
-        if (primaryIndex < 0) return true to null
-
-        val externalPrimary = currentList[primaryIndex]
+        val externalPrimary = readFoldersSnapshot().find { it.isPrimary } ?: return true to null
         val reachable = isFolderReachableReadOnly(externalPrimary, requireWrite = false)
         if (!reachable) {
-            val updated = currentList.toMutableList()
-            val marked = externalPrimary.copy(isReachable = false, lastErrorMessage = "Ordner nicht erreichbar")
-            if (updated[primaryIndex] != marked) {
-                updated[primaryIndex] = marked
-                saveFoldersToPrefs(updated)
-            }
+            updateFolderStatusesByUri(
+                mapOf(externalPrimary.uriString to { existing ->
+                    existing.copy(isReachable = false, lastErrorMessage = "Ordner nicht erreichbar")
+                })
+            )
             return false to externalPrimary.displayName
         }
         return true to externalPrimary.displayName
@@ -2144,12 +2229,22 @@ class NotebookBackupManager(
                 val list = mutableListOf<BackupNotebookEntry>()
                 for (i in 0 until arr.length()) {
                     val o = arr.optJSONObject(i) ?: continue
+                    val fileName = o.optString("fileName")
+                    val uniqueKey = o.optString("uniqueKey")
+                    val displayName = o.optString("displayName").trim()
+                    val wordCount = o.optInt("wordCount", 0)
+                    if (NotebookRepository.isCombinedShieldBackupFileName(fileName) ||
+                        uniqueKey.startsWith("shield::", ignoreCase = true) ||
+                        displayName.isBlank() ||
+                        NotebookRepository.isInternalUuidNotebookId(displayName) ||
+                        (wordCount == 0 && NotebookRepository.isAppDefaultPlaceholderName(displayName))
+                    ) continue
                     list.add(
                         BackupNotebookEntry(
-                            uniqueKey = o.optString("uniqueKey"),
+                            uniqueKey = uniqueKey,
                             notebookId = o.optString("notebookId"),
-                            displayName = o.optString("displayName"),
-                            wordCount = o.optInt("wordCount", 0),
+                            displayName = displayName,
+                            wordCount = wordCount,
                             lastModified = o.optLong("lastModified", 0L),
                             themeColorId = o.optString("themeColorId", "")
                                 .takeIf { it.isNotBlank() && !it.equals("null", ignoreCase = true) }
@@ -2157,7 +2252,7 @@ class NotebookBackupManager(
                             sourceType = BackupNotebookSourceType.EXTERNAL_FOLDER,
                             sourceLabel = o.optString("sourceLabel"),
                             sourceFolderUri = o.optString("sourceFolderUri").ifBlank { folderUri },
-                            fileName = o.optString("fileName")
+                            fileName = fileName
                         )
                     )
                 }
@@ -2225,30 +2320,26 @@ class NotebookBackupManager(
             emptyList()
         }
 
-        val currentFolders = _backupFolders.value
-        val updatedFolders = currentFolders.toMutableList()
-        var foldersChanged = false
+        val currentFolders = readFoldersSnapshot()
+        val statusUpdates = LinkedHashMap<String, (BackupFolder) -> BackupFolder>()
         val folderScans = mutableListOf<ExternalBackupFolderScan>()
         val cacheMap = loadCachedFolderEntriesMap()
 
-        val reachableEntriesByFolder = LinkedHashMap<Int, List<BackupNotebookEntry>>()
-        for (i in currentFolders.indices) {
-            val folder = currentFolders[i]
+        val reachableEntriesByFolder = LinkedHashMap<String, List<BackupNotebookEntry>>()
+        for (folder in currentFolders) {
             if (folder.isPrimary) {
                 val primaryReachable = isFolderReachableReadOnly(folder, requireWrite = true)
-                val markedPrimary = folder.copy(
-                    isReachable = primaryReachable,
-                    lastErrorMessage = if (primaryReachable) null else "Ordner nicht erreichbar"
-                )
-                if (updatedFolders[i] != markedPrimary) {
-                    updatedFolders[i] = markedPrimary
-                    foldersChanged = true
+                statusUpdates[folder.uriString] = { existing ->
+                    existing.copy(
+                        isReachable = primaryReachable,
+                        lastErrorMessage = if (primaryReachable) null else "Ordner nicht erreichbar"
+                    )
                 }
                 continue
             }
             if (isFolderReachableReadOnly(folder, requireWrite = false)) {
                 runCatching { scanExternalBackupFolder(folder) }
-                    .onSuccess { reachableEntriesByFolder[i] = it }
+                    .onSuccess { reachableEntriesByFolder[folder.uriString] = it }
             }
         }
 
@@ -2269,7 +2360,7 @@ class NotebookBackupManager(
                 it.exists() && it.isDirectory && it.canRead()
             }
         }.getOrDefault(false)
-        val hasReadableRegisteredFolder = _backupFolders.value.any { isFolderReachableReadOnly(it, requireWrite = false) }
+        val hasReadableRegisteredFolder = readFoldersSnapshot().any { isFolderReachableReadOnly(it, requireWrite = false) }
         val shieldReadable = hasLocalPrimaryDir ||
             hasReadableRegisteredFolder ||
             notebookRepository.getShieldTreeUri() != null ||
@@ -2290,17 +2381,15 @@ class NotebookBackupManager(
         }
         val visibleShieldEntries = rawShieldEntries
 
-        for (i in currentFolders.indices) {
-            val folder = currentFolders[i]
+        for (folder in currentFolders) {
             if (folder.isPrimary) continue
 
-            val scannedEntries = reachableEntriesByFolder[i]
+            val scannedEntries = reachableEntriesByFolder[folder.uriString]
             if (scannedEntries == null) {
                 val errMsg = "Ordner nicht erreichbar"
                 val marked = folder.copy(isReachable = false, lastErrorMessage = errMsg)
-                if (updatedFolders[i] != marked) {
-                    updatedFolders[i] = marked
-                    foldersChanged = true
+                statusUpdates[folder.uriString] = { existing ->
+                    existing.copy(isReachable = false, lastErrorMessage = errMsg)
                 }
                 val preservedCached = cacheMap[folder.uriString].orEmpty()
                 folderScans.add(
@@ -2331,9 +2420,8 @@ class NotebookBackupManager(
             saveCachedEntriesForFolder(folder.uriString, visibleFolderEntries)
 
             val marked = folder.copy(isReachable = true, lastErrorMessage = null)
-            if (updatedFolders[i] != marked) {
-                updatedFolders[i] = marked
-                foldersChanged = true
+            statusUpdates[folder.uriString] = { existing ->
+                existing.copy(isReachable = true, lastErrorMessage = null)
             }
             folderScans.add(
                 ExternalBackupFolderScan(
@@ -2348,9 +2436,7 @@ class NotebookBackupManager(
         if (ackChanged) {
             saveAcknowledgedKeys(currentAcknowledged)
         }
-        if (foldersChanged) {
-            saveFoldersToPrefs(updatedFolders)
-        }
+        updateFolderStatusesByUri(statusUpdates)
 
         BackupScanSnapshot(
             shieldEntries = visibleShieldEntries,
@@ -2571,9 +2657,10 @@ class NotebookBackupManager(
         ) {
             return null
         }
-        val fallbackName = ExportSharingManager.stripNotebookPrefix(
+        val strippedFileStem = ExportSharingManager.stripNotebookPrefix(
             fileName.removeSuffix(".json").removeSuffix(".JSON")
-        ).substringBefore("__").trim().ifBlank { "Notizbuch" }
+        ).substringBefore("__").trim()
+        val fallbackName = strippedFileStem
 
         var displayName = fallbackName
         var resolvedNotebookId = ""
@@ -2582,7 +2669,7 @@ class NotebookBackupManager(
 
         if (text.startsWith("[")) {
             val parsedItems = notebookRepository.parseJsonHistory(text)
-            if (parsedItems.isEmpty()) return null
+            if (parsedItems.isEmpty() || displayName.isBlank() || NotebookRepository.isInternalUuidNotebookId(displayName)) return null
             wordCount = parsedItems.size
         } else if (text.startsWith("{")) {
             val root = JSONObject(text)
@@ -2593,25 +2680,32 @@ class NotebookBackupManager(
             resolvedNotebookId = root.optString("notebook_id", root.optString("notebookId", "")).trim()
             val rawName = root.optString("notebook_name").ifBlank { root.optString("notebookName") }.trim()
             val settingsObj = root.optJSONObject("settings")
-            val hasNotebookMetadata = resolvedNotebookId.isNotBlank() ||
-                rawName.isNotBlank() ||
-                settingsObj != null
-            if (wordCount == 0 && !hasNotebookMetadata) return null
-            if (rawName.isNotBlank()) {
-                displayName = ExportSharingManager.stripNotebookPrefix(rawName).trim().ifBlank { fallbackName }
-            }
+            var parsedSettings: NotebookSettings? = null
             if (settingsObj != null) {
-                val parsedSettings = NotebookSettings.parseFromExportSettingsJson(settingsObj, displayName)
-                themeColorId = parsedSettings.themeColorId
+                val parsed = NotebookSettings.parseFromExportSettingsJson(settingsObj, "")
+                parsedSettings = parsed
+                themeColorId = parsed.themeColorId
                 if (resolvedNotebookId.isBlank()) {
-                    resolvedNotebookId = parsedSettings.notebookId
+                    resolvedNotebookId = parsed.notebookId
                 }
             }
+            val effectiveRawName = rawName.ifBlank { parsedSettings?.notebookName.orEmpty() }.trim()
+            if (effectiveRawName.isNotBlank()) {
+                displayName = ExportSharingManager.stripNotebookPrefix(effectiveRawName).trim()
+                    .ifBlank { fallbackName }
+            }
+            val hasCustom = parsedSettings != null && NotebookRepository.hasCustomNotebookSettingsPublic(parsedSettings)
+            val hasExplicitIdentity = resolvedNotebookId.isNotBlank() || effectiveRawName.isNotBlank()
+            if (wordCount == 0 && !hasExplicitIdentity && !hasCustom) return null
+
             val isUuidStub = NotebookRepository.isInternalUuidNotebookId(resolvedNotebookId) &&
-                (rawName.isBlank() || rawName.equals(resolvedNotebookId, ignoreCase = true))
-            if (isUuidStub) {
-                if (wordCount == 0) return null
-                displayName = "Notizbuch"
+                (effectiveRawName.isBlank() || effectiveRawName.equals(resolvedNotebookId, ignoreCase = true))
+            val isUuidDisplayName = NotebookRepository.isInternalUuidNotebookId(displayName)
+            if (displayName.isBlank() || isUuidStub || isUuidDisplayName) {
+                return null
+            }
+            if (wordCount == 0 && !hasCustom && NotebookRepository.isAppDefaultPlaceholderName(displayName)) {
+                return null
             }
         } else {
             return null
@@ -2620,7 +2714,7 @@ class NotebookBackupManager(
         return BackupNotebookEntry(
             uniqueKey = "folder::${folder.uriString}::$fileName",
             notebookId = resolvedNotebookId.ifBlank {
-                ExportSharingManager.sanitizeFileName(displayName, defaultName = "Notizbuch")
+                ExportSharingManager.sanitizeFileName(displayName, defaultName = displayName)
             },
             displayName = displayName,
             wordCount = wordCount,

@@ -163,6 +163,7 @@ data class MainUiState(
     val translationLanguage: String = "en", // "en", "ar"
     val voiceSearchLanguage: String = "de", // "de", "en" (independent of appLanguage)
     val isCreateNotebookDialogOpen: Boolean = false,
+    val createNotebookError: String? = null,
     val isManageNotebooksDialogOpen: Boolean = false,
     val backupFolders: List<BackupFolder> = emptyList(),
     val backupNotebooks: List<BackupNotebookEntry> = emptyList(),
@@ -1735,6 +1736,10 @@ class MainViewModel @JvmOverloads constructor(
             _uiState.update { it.copy(firstSearchNameError = strings.firstSearchNotebookNameEmptyError) }
             return
         }
+        if (notebookRepository.isReservedPlaceholderName(trimmed)) {
+            _uiState.update { it.copy(firstSearchNameError = strings.reservedDekloPlaceholderError) }
+            return
+        }
         val held = state.pendingFirstSearchResult ?: run {
             _uiState.update { it.copy(showFirstSearchNameDialog = false, firstSearchNameError = null) }
             return
@@ -2323,6 +2328,7 @@ class MainViewModel @JvmOverloads constructor(
                 deletionPermissionState = permState,
                 isLoadingBackupNotebooks = false,
                 isCreateNotebookDialogOpen = if (closeCreateDialog) false else current.isCreateNotebookDialogOpen,
+                createNotebookError = if (closeCreateDialog) null else current.createNotebookError,
                 pendingFirstSearchResult = if (keepCurrentResult) current.pendingFirstSearchResult else null,
                 showFirstSearchNameDialog = if (keepCurrentResult) current.showFirstSearchNameDialog else false,
                 selectedTheme = theme,
@@ -2364,6 +2370,17 @@ class MainViewModel @JvmOverloads constructor(
     }
 
     fun createNotebook(name: String, themeColorId: String = AppThemePackage.NAT_FERN.id, themeMode: String = "auto") {
+        val trimmed = name.trim()
+        val strings = AppStrings.get(_uiState.value.appLanguage)
+        if (trimmed.isBlank()) {
+            _uiState.update { it.copy(createNotebookError = strings.firstSearchNotebookNameEmptyError) }
+            return
+        }
+        if (notebookRepository.isReservedPlaceholderName(trimmed)) {
+            _uiState.update { it.copy(createNotebookError = strings.reservedDekloPlaceholderError) }
+            return
+        }
+        _uiState.update { it.copy(createNotebookError = null) }
         cancelSearch()
         viewModelScope.launch(Dispatchers.IO) {
             try {
@@ -2380,15 +2397,19 @@ class MainViewModel @JvmOverloads constructor(
                     openRouterApiKey = repository.getOpenRouterApiKey()
                 )
                 val notebook = notebookRepository.createNotebook(
-                    name = name,
+                    name = trimmed,
                     initialThemeColorId = themeColorId,
                     themeMode = themeMode,
                     baseSettings = currentSettings
                 )
                 activateNotebookInternal(notebook.id, closeCreateDialog = true)
             } catch (e: Throwable) {
-                Log.e("MainViewModel", "Error creating notebook '$name'", e)
-                _uiState.update { it.copy(errorMessage = e.localizedMessage) }
+                Log.e("MainViewModel", "Error creating notebook '$trimmed'", e)
+                _uiState.update {
+                    it.copy(
+                        createNotebookError = e.localizedMessage ?: strings.firstSearchNotebookSaveFailed
+                    )
+                }
             }
         }
     }
@@ -2398,6 +2419,10 @@ class MainViewModel @JvmOverloads constructor(
         val strings = AppStrings.get(_uiState.value.appLanguage)
         if (trimmed.isBlank()) {
             _uiState.update { it.copy(renameNotebookError = strings.firstSearchNotebookNameEmptyError) }
+            return
+        }
+        if (notebookRepository.isReservedPlaceholderName(trimmed)) {
+            _uiState.update { it.copy(renameNotebookError = strings.reservedDekloPlaceholderError) }
             return
         }
         viewModelScope.launch(Dispatchers.IO) {
@@ -2425,6 +2450,11 @@ class MainViewModel @JvmOverloads constructor(
                     is RenameNotebookResult.InvalidName -> {
                         _uiState.update {
                             it.copy(renameNotebookError = strings.firstSearchNotebookNameEmptyError)
+                        }
+                    }
+                    is RenameNotebookResult.ReservedPlaceholderName -> {
+                        _uiState.update {
+                            it.copy(renameNotebookError = strings.reservedDekloPlaceholderError)
                         }
                     }
                     is RenameNotebookResult.Failure -> {
@@ -3087,6 +3117,7 @@ class MainViewModel @JvmOverloads constructor(
                         allNotebooks = if (primaryUnavailable) it.allNotebooks else updatedPrimary.orEmpty(),
                         activeNotebook = resolvedActive,
                         primaryNotebooksLoadState = if (primaryUnavailable) PrimaryNotebooksLoadState.UNAVAILABLE else PrimaryNotebooksLoadState.LOADED,
+                        backupFolders = notebookBackupManager.backupFolders.value,
                         backupNotebooks = snapshot.allEntries,
                         externalFolderScans = snapshot.externalFolderScans,
                         deletionPermissionState = permState,
@@ -3123,6 +3154,7 @@ class MainViewModel @JvmOverloads constructor(
                         allNotebooks = if (primaryUnavailable) it.allNotebooks else updatedPrimary.orEmpty(),
                         activeNotebook = resolvedActive,
                         primaryNotebooksLoadState = if (primaryUnavailable) PrimaryNotebooksLoadState.UNAVAILABLE else PrimaryNotebooksLoadState.LOADED,
+                        backupFolders = notebookBackupManager.backupFolders.value,
                         backupNotebooks = snapshot.allEntries,
                         externalFolderScans = snapshot.externalFolderScans,
                         deletionPermissionState = permState
@@ -3589,13 +3621,14 @@ class MainViewModel @JvmOverloads constructor(
         _uiState.update {
             it.copy(
                 appLanguage = currentLanguage,
-                isCreateNotebookDialogOpen = true
+                isCreateNotebookDialogOpen = true,
+                createNotebookError = null
             )
         }
     }
 
     fun closeCreateNotebookDialog() {
-        _uiState.update { it.copy(isCreateNotebookDialogOpen = false) }
+        _uiState.update { it.copy(isCreateNotebookDialogOpen = false, createNotebookError = null) }
     }
 
     fun openManageNotebooksDialog(initialSection: Int = 0) {

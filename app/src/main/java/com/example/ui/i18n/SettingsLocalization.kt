@@ -945,6 +945,11 @@ class SettingsStrings(
         AppLanguage.AR -> "يوجد دفتر ملاحظات باسم '$existingName' بالفعل."
         AppLanguage.DE -> "Ein Notizbuch mit dem Namen '$existingName' existiert bereits."
     }
+    val reservedDekloPlaceholderError: String get() = when (language) {
+        AppLanguage.EN -> "'Deklo' is reserved for the placeholder. Please choose another name."
+        AppLanguage.AR -> "'Deklo' محجوز للعنصر النائب. يرجى اختيار اسم آخر."
+        AppLanguage.DE -> "'Deklo' ist als Platzhalter reserviert. Bitte wählen Sie einen anderen Namen."
+    }
     fun deleteNotebookVerificationFailed(reason: String): String = when (language) {
         AppLanguage.EN -> "Deletion failed: $reason"
         AppLanguage.AR -> "فشل الحذف: $reason"

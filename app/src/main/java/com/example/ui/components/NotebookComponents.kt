@@ -209,11 +209,16 @@ fun NotebookSwitcher(
                     )
             }
 
-            // Strictly only notebooks from user-selected device backup folders (excluding SYSTEM_BACKUP)
+            // Strictly only notebooks from user-selected external backup folders (excluding SYSTEM_BACKUP and Shield bundle)
             val externalFolderBackups = remember(backupNotebooks, activeNotebook?.id) {
                 val activeId = activeNotebook?.id ?: ""
                 backupNotebooks
-                    .filter { it.sourceType == BackupNotebookSourceType.EXTERNAL_FOLDER }
+                    .filter { entry ->
+                        entry.sourceType == BackupNotebookSourceType.EXTERNAL_FOLDER &&
+                            !entry.uniqueKey.startsWith("shield::", ignoreCase = true) &&
+                            !com.example.data.notebook.NotebookRepository.isCombinedShieldBackupFileName(entry.fileName) &&
+                            entry.displayName.isNotBlank()
+                    }
                     .distinctBy { it.uniqueKey }
                     .map { entry ->
                         val cleanName = com.example.util.ExportSharingManager.stripNotebookPrefix(entry.displayName).trim()
@@ -699,7 +704,8 @@ fun CreateNotebookDialog(
     onCreate: (name: String, themeColorId: String, themeMode: String) -> Unit,
     appLanguage: String = "de",
     initialThemeColorId: String = AppThemePackage.NAT_FERN.id,
-    initialThemeMode: String = "auto"
+    initialThemeMode: String = "auto",
+    errorMessage: String? = null
 ) {
     var notebookName by remember { mutableStateOf("") }
     var selectedThemeId by remember(initialThemeColorId) { mutableStateOf(initialThemeColorId.ifBlank { AppThemePackage.NAT_FERN.id }) }
@@ -760,6 +766,7 @@ fun CreateNotebookDialog(
                                 overflow = TextOverflow.Ellipsis
                             )
                         },
+                        isError = errorMessage != null,
                         singleLine = true,
                         maxLines = 1,
                         modifier = Modifier
@@ -772,6 +779,13 @@ fun CreateNotebookDialog(
                             cursorColor = palette.primary
                         )
                     )
+                    if (errorMessage != null) {
+                        Text(
+                            text = errorMessage,
+                            color = androidx.compose.material3.MaterialTheme.colorScheme.error,
+                            fontSize = 12.sp
+                        )
+                    }
 
                     // Theme Color Options
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -880,11 +894,13 @@ fun CreateNotebookDialog(
                     confirmLabel = strings.confirm,
                     onCancel = onDismiss,
                     onConfirm = {
-                        val name = notebookName.trim().ifBlank { "Neues Notizbuch" }
-                        onCreate(name, selectedThemeId, selectedThemeMode)
+                        val name = notebookName.trim()
+                        if (name.isNotBlank()) {
+                            onCreate(name, selectedThemeId, selectedThemeMode)
+                        }
                     },
                     palette = palette,
-                    confirmEnabled = notebookName.isNotBlank()
+                    confirmEnabled = notebookName.trim().isNotBlank()
                 )
             },
             containerColor = palette.dialogSurface,
